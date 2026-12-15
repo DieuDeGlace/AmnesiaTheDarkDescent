@@ -1,0 +1,149 @@
+/*
+ * Copyright © 2009-2020 Frictional Games
+ * 
+ * This file is part of Amnesia: The Dark Descent.
+ * 
+ * Amnesia: The Dark Descent is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version. 
+
+ * Amnesia: The Dark Descent is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ * 
+ * You should have received a copy of the GNU General Public License
+ * along with Amnesia: The Dark Descent.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef HPL_VULKAN_DEVICE_H
+#define HPL_VULKAN_DEVICE_H
+
+#include <vulkan/vulkan.h>
+#include <vector>
+
+//Forward declare the allocator so VMA is only included where it is used
+struct VmaAllocator_T;
+typedef VmaAllocator_T* VmaAllocator;
+
+namespace hpl {
+
+	//-----------------------------------------
+
+	#define kVulkanMaxFramesInFlight 2
+
+	//-----------------------------------------
+
+	class cVulkanDeviceSettings
+	{
+	public:
+		cVulkanDeviceSettings() : mbValidation(false), mSurface(VK_NULL_HANDLE) {}
+
+		bool mbValidation;		//Use the Khronos validation layer (needs the Vulkan SDK installed)
+		VkSurfaceKHR mSurface;	//Surface the device must be able to present to, NULL for offscreen only
+	};
+
+	//-----------------------------------------
+
+	class cVulkanFrame
+	{
+	public:
+		VkCommandPool mCommandPool;
+		VkCommandBuffer mCommandBuffer;
+		VkFence mFence;					//Signaled when the GPU is done with this frame
+		VkSemaphore mImageAvailable;	//Swap chain image acquired
+		VkSemaphore mRenderFinished;	//Rendering done, ok to present
+	};
+
+	//-----------------------------------------
+
+	class cVulkanDevice
+	{
+	public:
+		cVulkanDevice();
+		~cVulkanDevice();
+
+		/**
+		 * Creates the instance. Done before Init so a window surface can be created with it.
+		 * \param avExtensions instance extensions needed by the window system (from SDL), may be empty.
+		 */
+		bool CreateInstance(const std::vector<const char*>& avExtensions, bool abValidation);
+		bool Init(const cVulkanDeviceSettings& aSettings);
+		void Destroy();
+
+		/**
+		 * Waits until the GPU is done with the oldest frame and starts recording a new one.
+		 * Returns the command buffer to record into.
+		 */
+		VkCommandBuffer BeginFrame();
+		/**
+		 * Submits the frame. The semaphores are only used when presenting to a swap chain.
+		 */
+		void EndFrame(VkSemaphore aWaitSemaphore=VK_NULL_HANDLE, VkPipelineStageFlags2 aWaitStage=0,
+						VkSemaphore aSignalSemaphore=VK_NULL_HANDLE);
+
+		cVulkanFrame* GetCurrentFrame(){ return &mvFrames[mlFrameIndex];}
+		int GetCurrentFrameIndex(){ return mlFrameIndex;}
+		unsigned int GetFrameCount(){ return mlFrameCount;}
+
+		/**
+		 * Records and submits commands right away, then waits for them. Used for uploads.
+		 */
+		VkCommandBuffer BeginSingleTimeCommands();
+		void EndSingleTimeCommands(VkCommandBuffer aCommandBuffer);
+
+		void WaitIdle();
+
+		VkInstance GetInstance(){ return mInstance;}
+		VkPhysicalDevice GetPhysicalDevice(){ return mPhysicalDevice;}
+		VkDevice GetDevice(){ return mDevice;}
+		VkQueue GetQueue(){ return mQueue;}
+		unsigned int GetQueueFamily(){ return mlQueueFamily;}
+		VmaAllocator GetAllocator(){ return mAllocator;}
+		const VkPhysicalDeviceProperties& GetProperties(){ return mProperties;}
+
+		int GetValidationErrorCount(){ return mlValidationErrors;}
+
+		/**
+		 * Adds an image layout transition to the command buffer.
+		 */
+		static void TransitionImage(VkCommandBuffer aCmd, VkImage aImage, VkImageAspectFlags aAspect,
+									VkImageLayout aOldLayout, VkImageLayout aNewLayout,
+									VkPipelineStageFlags2 aSrcStage, VkAccessFlags2 aSrcAccess,
+									VkPipelineStageFlags2 aDstStage, VkAccessFlags2 aDstAccess);
+
+	private:
+		bool PickPhysicalDevice(VkSurfaceKHR aSurface);
+		bool CreateDevice(bool abPresent);
+		bool CreateFrames();
+
+		static VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT aSeverity,
+															VkDebugUtilsMessageTypeFlagsEXT aType,
+															const VkDebugUtilsMessengerCallbackDataEXT* apData,
+															void* apUserData);
+
+		VkInstance mInstance;
+		VkDebugUtilsMessengerEXT mDebugMessenger;
+		VkPhysicalDevice mPhysicalDevice;
+		VkPhysicalDeviceProperties mProperties;
+		VkDevice mDevice;
+		VkQueue mQueue;
+		unsigned int mlQueueFamily;
+		VmaAllocator mAllocator;
+
+		VkCommandPool mUploadCommandPool;
+
+		cVulkanFrame mvFrames[kVulkanMaxFramesInFlight];
+		int mlFrameIndex;
+		unsigned int mlFrameCount;
+		bool mbFrameStarted;
+
+		bool mbValidation;
+		int mlValidationErrors;
+	};
+
+	//-----------------------------------------
+
+};
+#endif // HPL_VULKAN_DEVICE_H

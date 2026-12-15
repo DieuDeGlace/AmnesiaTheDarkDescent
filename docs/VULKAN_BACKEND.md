@@ -62,6 +62,8 @@ can run without starting the game.
 
 1. **Device and frame loop** - instance, device, queues, swapchain or offscreen target,
    per-frame command buffers and sync, clear and present.
+   *Status:* device, memory allocator, frames in flight and offscreen clear/readback done
+   (`HPL2/core/sources/impl/vulkan/VulkanDevice.cpp`). Swap chain is next.
 2. **Resources** - vertex/index buffers, textures (2D, rect, cube, 3D, DXT compressed,
    mipmaps), samplers, upload staging.
 3. **Shaders and programs** - runtime compile, reflection, uniform setters, SPIR-V cache.
@@ -72,6 +74,23 @@ can run without starting the game.
 6. **Immediate drawing** - quads, lines, batches, GUI, built-in fixed-function shaders.
 7. **In-game parity** - main menu, then every map, screenshot comparison with OpenGL.
    Needs the game running.
+
+## Building and running the tests
+
+Needs the Vulkan SDK (1.3 or newer) and `vcpkg install vulkan-memory-allocator:x64-windows`.
+CMake finds the SDK through `VULKAN_SDK` or `C:/VulkanSDK/<version>`; without it the engine is
+built with OpenGL only (`HPL2_VULKAN` is turned off). The game does not use the Vulkan
+backend yet, so `Amnesia.exe` does not need `vulkan-1.dll`.
+
+```
+cmake --build build_win64 --config Release --target VulkanDeviceTest
+```
+
+Run `VulkanDeviceTest.exe` with the game's DLL folder on `PATH`. It runs with the
+validation layer (if the SDK is installed), prints PASS/FAIL per check and exits with 0 when
+everything passed. Any validation error counts as a failure.
+
+## After parity
 
 After parity: point-light shadows (renderer level, shared by both backends) and the
 hybrid raster/ray traced lighting on Vulkan. Sanity always uses the original gameplay light

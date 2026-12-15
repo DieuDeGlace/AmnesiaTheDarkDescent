@@ -290,6 +290,34 @@ find_package(OpenGL REQUIRED)
 find_package(ZLIB REQUIRED)
 mark_as_advanced(NEWTON_LIBRARY ANGELSCRIPT_LIBRARY FBX_LIBRARY GLEW_LIBRARY THEORA_LIBRARY DEVIL_LIBRARY)
 
+# Vulkan backend (work in progress, the OpenGL backend is still the one used by the game)
+OPTION(HPL2_VULKAN "Build the Vulkan backend" ON)
+if(HPL2_VULKAN)
+    # The SDK installer does not always set VULKAN_SDK, so also look in its default folder
+    if(WIN32 AND NOT DEFINED ENV{VULKAN_SDK} AND NOT Vulkan_ROOT)
+        file(GLOB _vulkan_sdks LIST_DIRECTORIES true "C:/VulkanSDK/*")
+        if(_vulkan_sdks)
+            list(SORT _vulkan_sdks)
+            list(GET _vulkan_sdks -1 Vulkan_ROOT)
+        endif()
+    endif()
+    find_package(Vulkan)
+    find_path(VMA_INCLUDE_DIR vma/vk_mem_alloc.h)
+    mark_as_advanced(VMA_INCLUDE_DIR)
+
+    if(Vulkan_FOUND AND VMA_INCLUDE_DIR)
+        file(GLOB vulkan_sources RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
+            include/impl/vulkan/*
+            sources/impl/vulkan/*
+        )
+        list(APPEND impl_sources ${vulkan_sources})
+        message(STATUS "Vulkan backend enabled (${Vulkan_INCLUDE_DIRS})")
+    else()
+        message(WARNING "Vulkan SDK or Vulkan Memory Allocator not found, building without the Vulkan backend")
+        set(HPL2_VULKAN OFF)
+    endif()
+endif()
+
 # setup HPL2 compile target
 
 add_library(HPL2 STATIC
@@ -305,7 +333,13 @@ target_include_directories(HPL2
 target_compile_definitions(HPL2
     ${HPL2_DEFINES}
     PRIVATE $<$<BOOL:${HPL2_SKIP_FBX}>:SKIP_FBX_LOADER>
+    PUBLIC $<$<BOOL:${HPL2_VULKAN}>:HPL2_VULKAN>
 )
+
+if(HPL2_VULKAN)
+    target_include_directories(HPL2 PRIVATE ${VMA_INCLUDE_DIR})
+    target_link_libraries(HPL2 Vulkan::Vulkan)
+endif()
 
 if(LINUX)
     set(PLATFORM_LIBS
