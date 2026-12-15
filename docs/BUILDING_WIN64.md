@@ -9,6 +9,24 @@ This guide covers setting up the x64 dependencies for the 64-bit Windows port.
 - Git
 - vcpkg (optional but recommended for dependencies)
 
+## First Step: Extract dependencies.zip
+
+The headers and prebuilt libraries are shipped in `HPL2/dependencies.zip`, as in the
+original repository. Extract it into `HPL2/` before configuring, so that you get
+`HPL2/include`, `HPL2/lib`, `HPL2/sources` and `HPL2/OALWrapper`:
+
+```powershell
+# From repository root
+Expand-Archive HPL2\dependencies.zip -DestinationPath HPL2
+```
+
+These folders are ignored by git. If you change a file in them (for example a header
+or a library in `HPL2/lib/win64`), put the changed file back into `dependencies.zip`.
+
+The zip already contains the x64 versions of Newton Dynamics 3.14 and AngelScript,
+and the x64 import libraries in `HPL2/lib/win64`. The runtime DLLs (SDL2, OpenAL, GLEW,
+DevIL, ogg/vorbis/theora, zlib) come from vcpkg, see below.
+
 ## Dependencies Overview
 
 The original game shipped with 32-bit Windows libraries. For 64-bit, we need to obtain or build x64 versions of each dependency.
