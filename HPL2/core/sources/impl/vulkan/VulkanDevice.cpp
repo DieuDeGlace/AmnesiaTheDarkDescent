@@ -50,6 +50,8 @@ namespace hpl {
 
 		mbValidation = false;
 		mlValidationErrors = 0;
+		mbAnisotropy = false;
+		mpCmdPushDescriptorSet = NULL;
 	}
 
 	//-----------------------------------------------------------------------
@@ -285,6 +287,32 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	VkCommandBuffer cVulkanDevice::FlushFrame()
+	{
+		cVulkanFrame& frame = mvFrames[mlFrameIndex];
+		if(mbFrameStarted==false) return BeginFrame();
+
+		vkEndCommandBuffer(frame.mCommandBuffer);
+
+		VkCommandBufferSubmitInfo cmdInfo = {};
+		cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+		cmdInfo.commandBuffer = frame.mCommandBuffer;
+
+		VkSubmitInfo2 submitInfo = {};
+		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+		submitInfo.commandBufferInfoCount = 1;
+		submitInfo.pCommandBufferInfos = &cmdInfo;
+
+		VkResult result = vkQueueSubmit2(mQueue, 1, &submitInfo, frame.mFence);
+		if(result != VK_SUCCESS) Error("Vulkan frame flush failed (error %d)\n", result);
+
+		//BeginFrame waits for the fence, so the GPU is idle for this frame when it returns
+		mbFrameStarted = false;
+		return BeginFrame();
+	}
+
+	//-----------------------------------------------------------------------
+
 	VkCommandBuffer cVulkanDevice::BeginSingleTimeCommands()
 	{
 		VkCommandBufferAllocateInfo allocInfo = {};
@@ -404,6 +432,19 @@ namespace hpl {
 			features.pNext = &features13;
 			vkGetPhysicalDeviceFeatures2(vDevices[i], &features);
 			if(features13.dynamicRendering==VK_FALSE || features13.synchronization2==VK_FALSE) continue;
+			if(features.features.textureCompressionBC==VK_FALSE || features.features.shaderClipDistance==VK_FALSE) continue;
+
+			//Push descriptors are used for all texture and uniform bindings
+			unsigned int lExtCount=0;
+			vkEnumerateDeviceExtensionProperties(vDevices[i], NULL, &lExtCount, NULL);
+			std::vector<VkExtensionProperties> vExts(lExtCount);
+			vkEnumerateDeviceExtensionProperties(vDevices[i], NULL, &lExtCount, vExts.data());
+			bool bPushDescriptor = false;
+			for(size_t j=0; j<vExts.size(); ++j)
+			{
+				if(strcmp(vExts[j].extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)==0) bPushDescriptor = true;
+			}
+			if(bPushDescriptor==false) continue;
 
 			//Queue family
 			unsigned int lFamilyCount=0;
@@ -466,13 +507,23 @@ namespace hpl {
 		features13.dynamicRendering = VK_TRUE;
 		features13.synchronization2 = VK_TRUE;
 
+		VkPhysicalDeviceFeatures supported;
+		vkGetPhysicalDeviceFeatures(mPhysicalDevice, &supported);
+		mbAnisotropy = supported.samplerAnisotropy==VK_TRUE;
+
 		VkPhysicalDeviceFeatures2 features = {};
 		features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 		features.pNext = &features13;
+		features.features.textureCompressionBC = VK_TRUE;
+		features.features.shaderClipDistance = VK_TRUE;
+		features.features.samplerAnisotropy = supported.samplerAnisotropy;
+		features.features.fillModeNonSolid = supported.fillModeNonSolid;
+		features.features.depthBiasClamp = supported.depthBiasClamp;
 
 		////////////////////////////
 		// Extensions, swap chain only when presenting to a window (it needs the instance surface extensions)
 		std::vector<const char*> vExtensions;
+		vExtensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
 		if(abPresent) vExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
 		VkDeviceCreateInfo createInfo = {};
@@ -491,6 +542,7 @@ namespace hpl {
 		}
 
 		vkGetDeviceQueue(mDevice, mlQueueFamily, 0, &mQueue);
+		mpCmdPushDescriptorSet = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(mDevice, "vkCmdPushDescriptorSetKHR");
 
 		return true;
 	}

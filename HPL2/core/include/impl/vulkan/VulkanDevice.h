@@ -105,6 +105,15 @@ namespace hpl {
 
 		int GetValidationErrorCount(){ return mlValidationErrors;}
 
+		bool GetAnisotropySupported(){ return mbAnisotropy;}
+		PFN_vkCmdPushDescriptorSetKHR GetCmdPushDescriptorSet(){ return mpCmdPushDescriptorSet;}
+
+		/**
+		 * Submits the commands recorded so far in this frame and waits for them, then starts recording
+		 * again in the same command buffer. Used when the CPU needs results mid frame (occlusion queries, readbacks).
+		 */
+		VkCommandBuffer FlushFrame();
+
 		/**
 		 * Adds an image layout transition to the command buffer.
 		 */
@@ -141,6 +150,9 @@ namespace hpl {
 
 		bool mbValidation;
 		int mlValidationErrors;
+
+		bool mbAnisotropy;
+		PFN_vkCmdPushDescriptorSetKHR mpCmdPushDescriptorSet;
 	};
 
 	//-----------------------------------------
