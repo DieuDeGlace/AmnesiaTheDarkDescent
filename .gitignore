@@ -348,3 +348,9 @@ MigrationBackup/
 
 # Ionide (cross platform F# VS Code tools) working folder
 .ionide/
+
+# Extracted from HPL2/dependencies.zip (extract it there to build)
+/HPL2/include/
+/HPL2/lib/
+/HPL2/sources/
+/HPL2/OALWrapper/

@@ -19,6 +19,8 @@
 
 #include "impl/MeshLoaderFBX.h"
 
+#ifndef SKIP_FBX_LOADER
+
 #include "system/LowLevelSystem.h"
 #include "system/String.h"
 #include "system/Platform.h"
@@ -1535,3 +1537,5 @@ namespace hpl {
 		return lStatus;
 	}
 }
+
+#endif // SKIP_FBX_LOADER

@@ -23,6 +23,7 @@
 #include "system/LowLevelSystem.h"
 #include "system/Platform.h"
 #include "resources/BinaryBuffer.h"
+#include "math/Math.h"
 
 namespace hpl {
 
@@ -68,16 +69,16 @@ namespace hpl {
 												0, pMtx); break;
 		
 		case eCollideShapeType_Sphere:		mpNewtonCollision = NewtonCreateSphere(apNewtonWorld,
-												//mvSize.x, mvSize.y, mvSize.z, if not all values are equal then this does not work
-												mvSize.x, mvSize.x,mvSize.x,	//so this is better!
+												mvSize.x,	//Newton 3 spheres only have one radius
 												0, pMtx); break;
 
 		case eCollideShapeType_Cylinder:	mpNewtonCollision = NewtonCreateCylinder(apNewtonWorld,
-												mvSize.x, mvSize.y, 
+												mvSize.x, mvSize.x, mvSize.y,	//radius0, radius1, height
 												0, pMtx); break;
-		
+
+		//Newton 3 capsule height does not include the end caps, HPL size does (see volume calc below).
 		case eCollideShapeType_Capsule:		mpNewtonCollision = NewtonCreateCapsule(apNewtonWorld,
-												mvSize.x, mvSize.y, 
+												mvSize.x, mvSize.x, cMath::Max(mvSize.y - mvSize.x*2, 0.0f),
 												0, pMtx); break;
 		}
 		
@@ -127,7 +128,7 @@ namespace hpl {
 	{
 		//Release Newton Collision
 		if(mpNewtonCollision)
-			NewtonReleaseCollision(mpNewtonWorld,mpNewtonCollision);
+			NewtonDestroyCollision(mpNewtonCollision);
 		
 		//Release all subshapes (for compound objects)
 		for(int i=0; i < (int)mvSubShapes.size(); i++)
@@ -225,24 +226,25 @@ namespace hpl {
 		mpNewtonCollision = NewtonCreateSceneCollision(mpNewtonWorld, 0);
 
 		mvSubShapes.reserve(avShapes.size());
-        
+
+		//Newton 3: sub collisions are added between Begin/EndAddRemove (replaces proxies + Optimize)
+		NewtonSceneCollisionBeginAddRemove(mpNewtonCollision);
+
 		for(size_t i=0; i<avShapes.size(); ++i)
 		{
 			mvSubShapes.push_back(avShapes[i]);
 
 			cCollideShapeNewton *pNewtonShape = static_cast<cCollideShapeNewton*>(avShapes[i]);
 
-			NewtonSceneProxy* pProxy = NewtonSceneCollisionCreateProxy(mpNewtonCollision, pNewtonShape->GetNewtonCollision());
-			//cMatrixf mtxTransform = cMatrixf::Identity;
-			//NewtonSceneProxySetMatrix(pProxy, &mtxTransform.GetTranspose().m[0][0]);
+			NewtonSceneCollisionAddSubCollision(mpNewtonCollision, pNewtonShape->GetNewtonCollision());
+
 			if(apMatrices)
 			{
 				//TODO!
 			}
-			
 		}
-		
-		NewtonSceneCollisionOptimize(mpNewtonCollision);
+
+		NewtonSceneCollisionEndAddRemove(mpNewtonCollision);
 	}
 
 
@@ -251,25 +253,25 @@ namespace hpl {
 	
 	void cCollideShapeNewton::CreateCompoundFromShapeVec(tCollideShapeVec &avShapes)
 	{	
-		std::vector<NewtonCollision*> vNewtonColliders;
-		
-		vNewtonColliders.reserve(avShapes.size());
 		mvSubShapes.reserve(avShapes.size());
 
 		mfVolume =0;
+
+		//Newton 3: compounds are created empty and filled between Begin/EndAddRemove
+		mpNewtonCollision = NewtonCreateCompoundCollision(mpNewtonWorld, 0);
+		NewtonCompoundCollisionBeginAddRemove(mpNewtonCollision);
 
 		for(size_t i=0; i< avShapes.size(); i++)
 		{
 			mvSubShapes.push_back(avShapes[i]);
 		
 			cCollideShapeNewton *pNewtonShape = static_cast<cCollideShapeNewton*>(avShapes[i]);
-			vNewtonColliders.push_back(pNewtonShape->GetNewtonCollision());
+			NewtonCompoundCollisionAddSubCollision(mpNewtonCollision, pNewtonShape->GetNewtonCollision());
 
 			mfVolume += pNewtonShape->GetVolume();
 		}
 
-		mpNewtonCollision = NewtonCreateCompoundCollision(mpNewtonWorld, (int)vNewtonColliders.size(),
-															&vNewtonColliders[0], 0);
+		NewtonCompoundCollisionEndAddRemove(mpNewtonCollision);
 
 		// Create bounding volume
 		cVector3f vFinalMax = avShapes[0]->GetBoundingVolume().GetMax();

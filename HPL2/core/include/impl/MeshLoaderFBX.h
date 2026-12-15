@@ -20,6 +20,8 @@
 #ifndef HPL_MESH_LOADER_FBX_H
 #define HPL_MESH_LOADER_FBX_H
 
+#ifndef SKIP_FBX_LOADER
+
 #define K_PLUGIN
 #define K_FBXSDK
 #define K_NODLL
@@ -168,4 +170,6 @@ namespace hpl {
 	};
 
 };
+
+#endif // SKIP_FBX_LOADER
 #endif // HPL_MESH_LOADER_FBX_H

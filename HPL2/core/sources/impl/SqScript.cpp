@@ -180,7 +180,8 @@ namespace hpl {
 
 	int cSqScript::GetFuncHandle(const tString& asFunc)
 	{
-		return mpModule->GetFunctionIdByName(asFunc.c_str());
+		asIScriptFunction *pFunc = mpModule->GetFunctionByName(asFunc.c_str());
+		return pFunc ? pFunc->GetId() : -1;
 	}
 
 	//-----------------------------------------------------------------------
@@ -203,13 +204,13 @@ namespace hpl {
 
 	bool cSqScript::Run(int alHandle)
 	{
-		mpContext->Prepare(alHandle);
+		asIScriptFunction *pFunc = mpScriptEngine->GetFunctionById(alHandle);
+		if(pFunc == NULL) return false;
+		if(mpContext->Prepare(pFunc) < 0) return false;
 
 		/* Set all the args here */
 
-		mpContext->Execute();
-
-		return true;
+		return mpContext->Execute() >= 0;
 	}
 
 	//-----------------------------------------------------------------------

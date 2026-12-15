@@ -300,7 +300,8 @@ namespace hpl {
 		mpCurrentWorld->SetSkyBoxColor(pXmlMapData->GetAttributeColor("SkyBoxColor", cColor(1,1)) );
 
 		tString sSkyBoxTexture = pXmlMapData->GetAttributeString("SkyBoxTexture","");
-		if(sSkyBoxTexture!="")
+		//Skip paths with no file name (the editor can leave only a folder, eg "../../")
+		if(cString::GetFileName(sSkyBoxTexture)!="")
 		{
 			iTexture *pSkyBoxTexture = mpResources->GetTextureManager()->CreateCubeMap(sSkyBoxTexture,false);
 			if(pSkyBoxTexture) mpCurrentWorld->SetSkyBox(pSkyBoxTexture, true);

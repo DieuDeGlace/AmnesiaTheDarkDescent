@@ -481,6 +481,15 @@ static void AddBoolString_Generic(asIScriptGeneric *gen)
 }
 
 //----------
+// string.resize()
+//----------------
+
+static void StringResize(size_t l, CScriptString &str)
+{
+	str.buffer.resize(l);
+}
+
+//----------
 // string[]
 //----------
 
@@ -511,19 +520,35 @@ static void StringCharAt_Generic(asIScriptGeneric *gen)
 // AngelScript functions
 //-----------------------
 
-// This is the string factory that creates new strings for the script based on string literals
-static CScriptString *StringFactory(asUINT length, const char *s)
+// String literal factory (AngelScript 2.33+ interface).
+// The engine asks for each unique string constant once when compiling and
+// keeps it until the script is discarded, then calls ReleaseStringConstant.
+class CScriptStringFactory : public asIStringFactory
 {
-	return new CScriptString(s, length);
-}
+public:
+	const void *GetStringConstant(const char *data, asUINT length) override
+	{
+		return new CScriptString(data, length);
+	}
 
-static void StringFactory_Generic(asIScriptGeneric *gen)
-{
-	asUINT length = gen->GetArgDWord(0);
-	const char *s = (const char*)gen->GetArgAddress(1);
-	CScriptString *str = StringFactory(length, s);
-	gen->SetReturnAddress(str);
-}
+	int ReleaseStringConstant(const void *str) override
+	{
+		if( str == 0 ) return asERROR;
+		static_cast<const CScriptString*>(str)->Release();
+		return asSUCCESS;
+	}
+
+	int GetRawStringData(const void *str, char *data, asUINT *length) const override
+	{
+		if( str == 0 ) return asERROR;
+		const std::string &buf = static_cast<const CScriptString*>(str)->buffer;
+		if( length ) *length = static_cast<asUINT>(buf.length());
+		if( data   ) memcpy(data, buf.data(), buf.length());
+		return asSUCCESS;
+	}
+};
+
+static CScriptStringFactory gStringFactory;
 
 // This is the default string factory, that is responsible for creating empty string objects, e.g. when a variable is declared
 static CScriptString *StringDefaultFactory()
@@ -646,7 +671,7 @@ void RegisterScriptString_Native(asIScriptEngine *engine)
 	// Register the factory to return a handle to a new string
 	// Note: We must register the string factory after the basic behaviours,
 	// otherwise the library will not allow the use of object handles for this type
-	r = engine->RegisterStringFactory("string@", asFUNCTION(StringFactory), asCALL_CDECL); assert( r >= 0 );
+	r = engine->RegisterStringFactory("string", &gStringFactory); assert( r >= 0 );
 
 	// Need to use a wrapper for operator== otherwise gcc 4.7+ fails to compile
 	r = engine->RegisterObjectMethod("string", "bool opEquals(const string &in) const", asFUNCTIONPR(StringEquals, (const string &, const string &), bool), asCALL_CDECL_OBJFIRST); assert( r >= 0 );
@@ -661,12 +686,12 @@ void RegisterScriptString_Native(asIScriptEngine *engine)
 	if( sizeof(size_t) == 4 )
 	{
 		r = engine->RegisterObjectMethod("string", "uint length() const", asMETHOD(string,size), asCALL_THISCALL); assert( r >= 0 );
-		r = engine->RegisterObjectMethod("string", "void resize(uint)", asMETHODPR(string,resize,(size_t),void), asCALL_THISCALL); assert( r >= 0 );
+		r = engine->RegisterObjectMethod("string", "void resize(uint)", asFUNCTION(StringResize), asCALL_CDECL_OBJLAST); assert( r >= 0 );
 	}
 	else
 	{
 		r = engine->RegisterObjectMethod("string", "uint64 length() const", asMETHOD(string,size), asCALL_THISCALL); assert( r >= 0 );
-		r = engine->RegisterObjectMethod("string", "void resize(uint64)", asMETHODPR(string,resize,(size_t),void), asCALL_THISCALL); assert( r >= 0 );
+		r = engine->RegisterObjectMethod("string", "void resize(uint64)", asFUNCTION(StringResize), asCALL_CDECL_OBJLAST); assert( r >= 0 );
 	}
 
     // TODO: Add factory  string(const string &in str, int repeatCount)
@@ -721,7 +746,7 @@ void RegisterScriptString_Generic(asIScriptEngine *engine)
 	// Register the factory to return a handle to a new string
 	// Note: We must register the string factory after the basic behaviours,
 	// otherwise the library will not allow the use of object handles for this type
-	r = engine->RegisterStringFactory("string@", asFUNCTION(StringFactory_Generic), asCALL_GENERIC); assert( r >= 0 );
+	r = engine->RegisterStringFactory("string", &gStringFactory); assert( r >= 0 );
 
 	r = engine->RegisterObjectMethod("string", "bool opEquals(const string &in) const", asFUNCTION(StringEquals_Generic), asCALL_GENERIC); assert( r >= 0 );
 	r = engine->RegisterObjectMethod("string", "int opCmp(const string &in) const", asFUNCTION(StringCmp_Generic), asCALL_GENERIC); assert( r >= 0 );

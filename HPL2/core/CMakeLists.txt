@@ -6,13 +6,19 @@ include(BoilerPlate)
 
 set(HPL2_VERSION_MAJOR 2)
 set(HPL2_VERSION_MINOR 0)
+
+# Prebuilt library folder: lib/win32, lib/win64, lib/macosx(64), lib/linux/lib(64)
 if(IS_APPLE_64)
     set(BIN_LIBROOT "${PLATFORM_PREFIX}64")
+elseif(LINUX AND CMAKE_SIZEOF_VOID_P MATCHES "8" AND NOT FORCE32)
+    set(BIN_LIBROOT "linux/lib64")
+elseif(LINUX)
+    set(BIN_LIBROOT "linux/lib")
 else()
     set(BIN_LIBROOT ${PLATFORM_PREFIX})
 endif()
 
-set(DEP_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../dependencies/lib/${BIN_LIBROOT}")
+set(DEP_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../lib/${BIN_LIBROOT}")
 set(DEP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../dependencies/include")
 find_path(PREBUILT_PLATFORM_ROOT .
     PATHS "${DEP_LIB_DIR}"
@@ -40,7 +46,15 @@ ENDIF()
 
 OPTION(USE_SDL2 "Use SDL2 instead of SDL1.2" ON)
 
-add_subdirectory(../dependencies/OALWrapper OALWrapper)
+# OALWrapper location: extracted from dependencies.zip into HPL2/OALWrapper
+# (the original path ../dependencies/OALWrapper only exists on Linux/macOS builds)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../OALWrapper/CMakeLists.txt")
+    add_subdirectory(../OALWrapper OALWrapper)
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../dependencies/OALWrapper/CMakeLists.txt")
+    add_subdirectory(../dependencies/OALWrapper OALWrapper)
+else()
+    message(FATAL_ERROR "Cannot find OALWrapper. Expected at HPL2/OALWrapper or HPL2/dependencies/OALWrapper")
+endif()
 
 SET(HPL2_DEFINES
     PUBLIC $<$<BOOL:${USE_SDL2}>:USE_SDL2>
@@ -55,6 +69,8 @@ set(HPL2_INCLUDES
     #Important that this is before dependencies so the correct OpenAL headers are used
     PRIVATE ${OALWRAPPER_INCLUDE_DIR}
     PUBLIC ../dependencies/include
+    # Prebuilt third-party headers (Windows): SDL2, Newton, AngelScript, ...
+    PUBLIC ../include
 )
 
 IF(LINUX)
@@ -171,6 +187,12 @@ ELSEIF(LINUX)
         sources/impl/PlatformUnix.cpp
         sources/impl/PlatformSDL.cpp
     )
+ELSEIF(WIN32)
+    LIST(APPEND impl_sources
+        sources/impl/PlatformWin32.cpp
+        sources/impl/ThreadWin32.cpp
+        sources/impl/MutexWin32.cpp
+    )
 ENDIF()
 
 # Setup buildID source
@@ -179,6 +201,8 @@ IF(APPLE)
     SET(BUILDID_SUFFIX MacOSX)
 ELSEIF(LINUX)
     SET(BUILDID_SUFFIX Linux)
+ELSEIF(WIN32)
+    SET(BUILDID_SUFFIX Win32)
 ELSE()
     message(FATAL_ERROR "Unknown platform")
 ENDIF()
@@ -237,14 +261,33 @@ source_group("Platform" REGULAR_EXPRESSION "\\/impl\\/Platform.+")
 
 # setup libs
 
-FindPrebuiltLibrary(NEWTON_LIBRARY Newton)
-FindPrebuiltLibrary(ANGELSCRIPT_LIBRARY angelscript)
-FindPrebuiltLibrary(FBX_LIBRARY fbxsdk-2012.2-static)
-FindPrebuiltLibrary(GLEW_LIBRARY GLEW)
-FindPrebuiltLibrary(THEORA_LIBRARY theora)
-FindPrebuiltLibrary(DEVIL_LIBRARY IL)
+# Prebuilt libraries. Each entry is "<variable>;<library names to try...>".
+# The dependency folder is searched first, then the default paths (vcpkg, system).
+foreach(lib_entry
+        "NEWTON_LIBRARY;newton;Newton"
+        "ANGELSCRIPT_LIBRARY;angelscript;angelscript64"
+        "GLEW_LIBRARY;glew32;GLEW;glew"
+        "THEORA_LIBRARY;theora;libtheora"
+        "DEVIL_LIBRARY;IL;DevIL;devil")
+    list(GET lib_entry 0 lib_var)
+    list(SUBLIST lib_entry 1 -1 lib_names)
+    find_library(${lib_var} NAMES ${lib_names} PATHS "${DEP_LIB_DIR}" "${DEP_LIB_DIR}/lib" NO_DEFAULT_PATH)
+    find_library(${lib_var} NAMES ${lib_names})
+    if(NOT ${lib_var})
+        message(FATAL_ERROR "Could not find library ${lib_names} in ${DEP_LIB_DIR}")
+    endif()
+endforeach()
 
-find_package(OpenGL)
+# The 2012 FBX SDK is no longer available, the game only loads pre-converted .msh files anyway.
+if(HPL2_SKIP_FBX)
+    set(FBX_LIBRARY "")
+    message(STATUS "FBX loader disabled (HPL2_SKIP_FBX=ON)")
+else()
+    FindPrebuiltLibrary(FBX_LIBRARY fbxsdk-2012.2-static)
+endif()
+
+find_package(OpenGL REQUIRED)
+find_package(ZLIB REQUIRED)
 mark_as_advanced(NEWTON_LIBRARY ANGELSCRIPT_LIBRARY FBX_LIBRARY GLEW_LIBRARY THEORA_LIBRARY DEVIL_LIBRARY)
 
 # setup HPL2 compile target
@@ -261,6 +304,7 @@ target_include_directories(HPL2
 
 target_compile_definitions(HPL2
     ${HPL2_DEFINES}
+    PRIVATE $<$<BOOL:${HPL2_SKIP_FBX}>:SKIP_FBX_LOADER>
 )
 
 if(LINUX)
@@ -278,6 +322,19 @@ elseif(APPLE)
         iconv ${SC_LIBRARY}
         ${COCOA_LIBRARY}
     )
+elseif(WIN32)
+    set(PLATFORM_LIBS
+        opengl32
+        glu32
+        ws2_32
+        winmm
+        imm32
+        version
+        setupapi
+        dbghelp
+        xinput
+        ole32
+    )
 endif()
 
 target_link_libraries(HPL2
@@ -288,7 +345,7 @@ target_link_libraries(HPL2
     ${GLEW_LIBRARY}
     ${THEORA_LIBRARY}
     ${DEVIL_LIBRARY}
-    z
+    ZLIB::ZLIB
     ${FBX_LIBRARY}
     ${PLATFORM_LIBS}
 )
@@ -344,7 +401,11 @@ FUNCTION(AddTestTarget target_name)
     )
 ENDFUNCTION()
 
-add_subdirectory(../tests tests)
-add_subdirectory(../tools tools)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../tests/CMakeLists.txt")
+    add_subdirectory(../tests tests)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/CMakeLists.txt")
+    add_subdirectory(../tools tools)
+endif()
 
 

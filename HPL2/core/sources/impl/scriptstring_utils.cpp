@@ -1,6 +1,8 @@
 #include <assert.h>
 #include "impl/scriptstring.h"
+#include "impl/scriptarray.h"
 #include <string.h> // strstr
+#include <vector>
 
 
 BEGIN_AS_NAMESPACE
@@ -245,43 +247,41 @@ void StringFindLastNotOf0_Generic(asIScriptGeneric *gen)
 // string@[]@ split(const string &in str, const string &in delim)
 void StringSplit_Generic(asIScriptGeneric *gen)
 {
-    // Obtain a pointer to the engine
-    asIScriptContext *ctx = asGetActiveContext();
-    asIScriptEngine *engine = ctx->GetEngine();
-
-    // TODO: This should only be done once
-    int stringArrayType = engine->GetTypeIdByDecl("string@[]");
-
-    // Create the array object
-    asIScriptArray *array = (asIScriptArray*)engine->CreateScriptObject(stringArrayType);
-
     // Get the arguments
     CScriptString *str = *(CScriptString**)gen->GetAddressOfArg(0);
     CScriptString *delim = *(CScriptString**)gen->GetAddressOfArg(1);
 
-    // Find the existence of the delimiter in the input string
-    int pos = 0, prev = 0, count = 0;
-    while( (pos = (int)str->buffer.find(delim->buffer, prev)) != (int)std::string::npos )
+    // Find the positions of the delimiter in the input string. An empty
+    // delimiter would match forever, so it gives back the whole string.
+    std::vector<size_t> vPartStarts;
+    vPartStarts.push_back(0);
+    if( !delim->buffer.empty() )
     {
-        // Add the part to the array
-        CScriptString *part = new CScriptString();
-        part->buffer.assign(&str->buffer[prev], pos-prev);
-        array->Resize(array->GetElementCount()+1);
-        *(CScriptString**)array->GetElementPointer(count) = part;
-
-        // Find the next part
-        count++;
-        prev = pos + (int)delim->buffer.length();
+        size_t pos = 0;
+        while( (pos = str->buffer.find(delim->buffer, pos)) != std::string::npos )
+        {
+            pos += delim->buffer.length();
+            vPartStarts.push_back(pos);
+        }
     }
 
-    // Add the remaining part
-    CScriptString *part = new CScriptString();
-    part->buffer.assign(&str->buffer[prev]);
-    array->Resize(array->GetElementCount()+1);
-    *(CScriptString**)array->GetElementPointer(count) = part;
+    // Create the array object with its final size in one go
+    asITypeInfo *arrayType = gen->GetEngine()->GetTypeInfoByDecl("string@[]");
+    CScriptArray *array = CScriptArray::Create(arrayType, (asUINT)vPartStarts.size());
+
+    // Add the parts to the array
+    for( size_t n = 0; n < vPartStarts.size(); n++ )
+    {
+        size_t start = vPartStarts[n];
+        size_t end = n+1 < vPartStarts.size() ? vPartStarts[n+1] - delim->buffer.length() : str->buffer.length();
+
+        CScriptString *part = new CScriptString();
+        part->buffer.assign(str->buffer, start, end - start);
+        *(CScriptString**)array->At((asUINT)n) = part;
+    }
 
     // Return the array by handle
-    *(asIScriptArray**)gen->GetAddressOfReturnLocation() = array;
+    *(CScriptArray**)gen->GetAddressOfReturnLocation() = array;
 }
 
 
@@ -302,22 +302,19 @@ void StringSplit_Generic(asIScriptGeneric *gen)
 void StringJoin_Generic(asIScriptGeneric *gen)
 {
     // Get the arguments
-    asIScriptArray *array = *(asIScriptArray**)gen->GetAddressOfArg(0);
+    CScriptArray *array = *(CScriptArray**)gen->GetAddressOfArg(0);
     CScriptString *delim = *(CScriptString**)gen->GetAddressOfArg(1);
 
     // Create the new string
     CScriptString *str = new CScriptString();
-    int n;
-    for( n = 0; n < (int)array->GetElementCount() - 1; n++ )
+    asUINT count = array->GetSize();
+    for( asUINT n = 0; n < count; n++ )
     {
-        CScriptString *part = *(CScriptString**)array->GetElementPointer(n);
-        str->buffer += part->buffer;
-        str->buffer += delim->buffer;
+        // Null handles in the array are joined as empty strings
+        CScriptString *part = *(CScriptString**)array->At(n);
+        if( n > 0 ) str->buffer += delim->buffer;
+        if( part ) str->buffer += part->buffer;
     }
-
-    // Add the last part
-    CScriptString *part = *(CScriptString**)array->GetElementPointer(n);
-    str->buffer += part->buffer;
 
     // Return the string
     *(CScriptString**)gen->GetAddressOfReturnLocation() = str;

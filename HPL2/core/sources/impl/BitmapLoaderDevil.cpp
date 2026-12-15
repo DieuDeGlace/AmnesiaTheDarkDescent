@@ -209,7 +209,8 @@ namespace hpl {
 		int libVersion = ilGetInteger(IL_VERSION_NUM);
 		Log("  Version Number: %d\n", libVersion);
 		
-		if (libVersion != IL_VERSION) {
+		//1.8 stores cube maps differently, cBitmapLoaderDevilDDS handles that, so it is fine too.
+		if (libVersion != IL_VERSION && libVersion != 180) {
 			Log("  ***** WARNING *****\n");
 			Log("  Expecting IL version %d and found version %d\n",IL_VERSION,libVersion);
 			Log("  Cube Maps may not load correctly in this version and will not render correctly in game\n");

@@ -21,10 +21,10 @@
 #pragma comment(lib, "OpenGL32.lib")
 #pragma comment(lib, "GLu32.lib")
 //#pragma comment(lib, "GLaux.lib")
-#pragma comment(lib, "Cg.lib")
-#pragma comment(lib, "CgGL.lib")
+//#pragma comment(lib, "Cg.lib")		//Cg is not used anymore
+//#pragma comment(lib, "CgGL.lib")
 //#pragma comment(lib, "SDL_ttf.lib")
-#pragma comment(lib, "TaskKeyHook.lib")
+//#pragma comment(lib, "TaskKeyHook.lib")	//No lib in the x64 dependencies
 #endif
 
 #include <assert.h>

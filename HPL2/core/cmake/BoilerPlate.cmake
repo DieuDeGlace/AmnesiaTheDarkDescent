@@ -23,8 +23,11 @@ if(FULL_WARNINGS)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra")
 endif()
 
-set(CMAKE_C_FLAGS   "${CMAKE_C_FLAGS} -fno-strict-aliasing")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-strict-aliasing")
+# -fno-strict-aliasing is a GCC/Clang flag; skip it on MSVC to avoid D9002 spam.
+if(NOT MSVC)
+    set(CMAKE_C_FLAGS   "${CMAKE_C_FLAGS} -fno-strict-aliasing")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-strict-aliasing")
+endif()
 
 if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "10.6")
@@ -64,9 +67,21 @@ elseif(APPLE)
     set(CMAKE_INSTALL_RPATH                 ${BIN_RPATH})
     set(CMAKE_INSTALL_RPATH_USE_LINK_PATH   FALSE)
 elseif(WIN32)
-    set(PLATFORM_PREFIX             "win32")
+    if(CMAKE_SIZEOF_VOID_P MATCHES "8")
+        set(PLATFORM_PREFIX "win64")
+    else()
+        set(PLATFORM_PREFIX "win32")
+    endif()
 
-    MESSAGE(FATAL_ERROR "TODO Windows specific stuff")
+    if(MSVC)
+        add_compile_options(
+            /MP         # compile files in parallel
+            /wd4996     # deprecated CRT functions (sprintf, fopen, ...)
+            /wd4244     # float/int conversions, all over the original code
+            /wd4267     # size_t to int
+            /wd4018     # signed/unsigned compare
+        )
+    endif()
 else()
     MESSAGE(FATAL_ERROR "Unhandled Platform")
 endif()

@@ -81,6 +81,13 @@ namespace hpl {
 
 		if(lCubeFlags != 0) lNumOfImages = 6;
 
+		//DevIL 1.8 keeps the cube map sides as faces of one image (1.7.8 used separate images).
+		//Selecting them with ilActiveImage fails there and every side gets the first one (white sky).
+		bool bCubeFaces = false;
+	#ifdef IL_NUM_FACES
+		bCubeFaces = lCubeFlags != 0 && ilGetInteger(IL_NUM_FACES) > 0;
+	#endif
+
 		//No need to setup if only one image and mipmap, data is already setup for that.
 		if(lNumOfImages > 1 || lNumOfMipMaps > 1)
 		{
@@ -122,7 +129,8 @@ namespace hpl {
 				if(lNumOfImages > 1 || lNumOfMipMaps > 1)
 				{
 					ilBindImage(lImageId); // For some reason this is needed....
-					if(lNumOfImages > 1)	ilActiveImage(image);
+					if(bCubeFaces)			ilActiveFace(image);
+					else if(lNumOfImages > 1)	ilActiveImage(image);
 					if(lNumOfMipMaps > 1)	ilActiveMipmap(mip);
 				}
 
@@ -153,7 +161,8 @@ namespace hpl {
 				if(lNumOfImages > 1 || lNumOfMipMaps > 1)
 				{
 					ilBindImage(lImageId); // For some reason this is needed....
-					if(lNumOfImages > 1)	ilActiveImage(image);
+					if(bCubeFaces)			ilActiveFace(image);
+					else if(lNumOfImages > 1)	ilActiveImage(image);
 					if(lNumOfMipMaps > 1)	ilActiveMipmap(mip);
 				}
 

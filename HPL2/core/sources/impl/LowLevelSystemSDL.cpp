@@ -47,6 +47,7 @@
 #include "SDL/SDL.h"
 #endif
 
+#include "impl/scriptarray.h"
 #include "impl/scriptstring.h"
 
 #include "system/String.h"
@@ -411,8 +412,10 @@ namespace hpl {
 		mpScriptOutput = hplNew( cScriptOutput, () );
 		mpScriptEngine->SetMessageCallback(asMETHOD(cScriptOutput,AddMessage), mpScriptOutput, asCALL_THISCALL);
 
+		//Array must be registered before string, the string utils use string@[]
+		RegisterScriptArray(mpScriptEngine, true);
 		RegisterScriptString(mpScriptEngine);
-	
+
 		mlHandleCount = 0;
 
 		Log("-------- THE HPL ENGINE LOG ------------\n");

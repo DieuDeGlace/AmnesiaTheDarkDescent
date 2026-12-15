@@ -48,7 +48,9 @@ namespace hpl {
 	#define MAP_CACHE_FORMAT_MAGIC_NUMBER		0xF441451F
 #endif
 
-	#define MAP_CACHE_FORMAT_VERSION			10
+	//11: Newton 3 collision data. Caches from the original game (and mods shipping them) hold
+	//    Newton 2 data that Newton 3 cannot read (it hangs), so they must be skipped.
+	#define MAP_CACHE_FORMAT_VERSION			11
 	
 	//----------------------------------------
 	

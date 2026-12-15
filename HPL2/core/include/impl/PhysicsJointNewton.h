@@ -116,7 +116,8 @@ namespace hpl {
 		void CreateCustomJoint(int alMaxDOF)
 		{
 			mlMaxDOF = alMaxDOF;
-			mpNewtonJoint = NewtonConstraintCreateUserJoint (mpNewtonWorld, mlMaxDOF, StaticSubmitConstraints, StaticGetInfo, mpNewtonChildBody, mpNewtonParentBody); 
+			//Newton 3 user joints have no GetInfo callback anymore (StaticGetInfo is unused)
+			mpNewtonJoint = NewtonConstraintCreateUserJoint (mpNewtonWorld, mlMaxDOF, StaticSubmitConstraints, mpNewtonChildBody, mpNewtonParentBody);
 
 			NewtonJointSetUserData (mpNewtonJoint, this);
 		}

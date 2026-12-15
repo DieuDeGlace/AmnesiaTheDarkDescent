@@ -44,8 +44,9 @@ namespace hpl {
 		cCollideShapeNewton *pShapeNewton = static_cast<cCollideShapeNewton*>(apShape);
 		
 		mpNewtonWorld = pWorldNewton->GetNewtonWorld();
-		mpNewtonBody = NewtonCreateBody(pWorldNewton->GetNewtonWorld(), 
-										pShapeNewton->GetNewtonCollision());
+		//Newton 3: NewtonCreateBody is gone, dynamic bodies are created with a start matrix.
+		mpNewtonBody = NewtonCreateDynamicBody(pWorldNewton->GetNewtonWorld(),
+										pShapeNewton->GetNewtonCollision(), &cMatrixf::Identity.m[0][0]);
 
 		mpCallback = hplNew( cPhysicsBodyNewtonCallback, () );
 
@@ -88,7 +89,7 @@ namespace hpl {
 	void cPhysicsBodyNewton::DeleteLowLevel()
 	{
 		//Log(" Newton body %d\n", (size_t)mpNewtonBody);
-		NewtonDestroyBody(mpNewtonWorld,mpNewtonBody);
+		NewtonDestroyBody(mpNewtonBody);
 		//Log(" Callback\n");
 		hplDelete(mpCallback);
 	}
@@ -211,7 +212,7 @@ namespace hpl {
 	{
 		float fIxx, fIyy, fIzz, fMass;
 
-		NewtonBodyGetMassMatrix(mpNewtonBody,&fMass, &fIxx, &fIyy, &fIzz);
+		NewtonBodyGetMass(mpNewtonBody,&fMass, &fIxx, &fIyy, &fIzz);
 		
 		return cVector3f(fIxx, fIyy, fIzz);
 	}
@@ -222,7 +223,7 @@ namespace hpl {
 	{
 		float fIxx, fIyy, fIzz, fMass;
 
-		NewtonBodyGetMassMatrix(mpNewtonBody,&fMass, &fIxx, &fIyy, &fIzz);
+		NewtonBodyGetMass(mpNewtonBody,&fMass, &fIxx, &fIyy, &fIzz);
 
         cMatrixf mtxRot = GetLocalMatrix().GetRotation();
 		cMatrixf mtxTransRot = mtxRot.GetTranspose();
@@ -309,8 +310,13 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	//Newton 3 turns the impulse into a force spread over the next step (impulse / timestep),
+	//so the timestep must be the one the world is simulated with. Never pass 0 here!
+
 	void cPhysicsBodyNewton::AddImpulse(const cVector3f &avImpulse)
 	{
+		float fTimeStep = mpWorld->GetMaxTimeStep();
+
 		cVector3f vMassCentre = GetMassCentre();
 		if(vMassCentre != cVector3f(0,0,0))
 		{
@@ -318,16 +324,16 @@ namespace hpl {
 														vMassCentre);
 
 			cVector3f vWorldPosition = GetWorldPosition() + vCentreOffset;
-			NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, vWorldPosition.v);
+			NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, vWorldPosition.v, fTimeStep);
 		}
 		else
 		{
-			NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, GetWorldPosition().v);
+			NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, GetWorldPosition().v, fTimeStep);
 		}
 	}
 	void cPhysicsBodyNewton::AddImpulseAtPosition(const cVector3f &avImpulse, const cVector3f &avPos)
 	{
-		NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, avPos.v);
+		NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, avPos.v, mpWorld->GetMaxTimeStep());
 	}
 	
 	//-----------------------------------------------------------------------
@@ -456,17 +462,92 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 	
-	//callback for buoyancy
-	static cPlanef gSurfacePlane;
-	static int BuoyancyPlaneCallback (const int alCollisionID, void *apContext, 
-									const float* afGlobalSpaceMatrix, float* afGlobalSpacePlane)
+	//////////////////////////////////////////////////////////////////////////
+	// BUOYANCY
+	// Newton 3 removed NewtonBodyAddBuoyancyForce, so this does what the Newton 2
+	// version did: push the body up with the weight of the displaced liquid at the
+	// centre of the submerged volume, and add a drag while it is in the liquid.
+	// Newton 2 clamped the viscosity arguments into fixed values, so the drag is a
+	// constant (measured on the Newton 2 dll) and the liquid viscosities have no
+	// effect, just as in the original game.
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	static const float kfBuoyancyLinearDrag = 10.0f;
+	static const float kfBuoyancyAngularDrag = 2.0f;
+
+	//-----------------------------------------------------------------------
+
+	//Returns the volume of the collision below the plane, avCentre is set to the centre of that volume (world space).
+	static float GetSubmergedVolume(NewtonCollision* apCollision, const cMatrixf& a_mtxBody, const cPlanef& aSurface, cVector3f& avCentre)
 	{
-		afGlobalSpacePlane[0] = gSurfacePlane.a;
-		afGlobalSpacePlane[1] = gSurfacePlane.b;
-		afGlobalSpacePlane[2] = gSurfacePlane.c;
-		afGlobalSpacePlane[3] = gSurfacePlane.d;
-		return 1;   
-	} 
+		////////////////////////////
+		// Compound, add up the convex sub shapes
+		if(NewtonCollisionGetType(apCollision) == SERIALIZE_ID_COMPOUND)
+		{
+			float fTotalVolume = 0;
+			cVector3f vWeightedCentre(0,0,0);
+			for(void* pNode = NewtonCompoundCollisionGetFirstNode(apCollision); pNode != NULL;
+				pNode = NewtonCompoundCollisionGetNextNode(apCollision, pNode))
+			{
+				cVector3f vCentre;
+				float fVolume = GetSubmergedVolume(	NewtonCompoundCollisionGetCollisionFromNode(apCollision, pNode),
+													a_mtxBody, aSurface, vCentre);
+				if(fVolume <= 0) continue;
+
+				vWeightedCentre += vCentre * fVolume;
+				fTotalVolume += fVolume;
+			}
+			if(fTotalVolume > 0) avCentre = vWeightedCentre / fTotalVolume;
+
+			return fTotalVolume;
+		}
+
+		////////////////////////////
+		// Convex
+		float vPlane[4] = { aSurface.a, aSurface.b, aSurface.c, aSurface.d };
+		return NewtonConvexCollisionCalculateBuoyancyVolume(apCollision, &a_mtxBody.m[0][0], vPlane, avCentre.v);
+	}
+
+	//-----------------------------------------------------------------------
+
+	static void AddBuoyancyForce(const NewtonBody* apBody, float afDensity, const cVector3f& avGravity, const cPlanef& aSurface)
+	{
+		float fMass, fIxx, fIyy, fIzz;
+		NewtonBodyGetMass(apBody, &fMass, &fIxx, &fIyy, &fIzz);
+		if(fMass <= 0.01f) return;
+
+		//Newton matrix (transposed compared to HPL)
+		cMatrixf mtxBody;
+		NewtonBodyGetMatrix(apBody, &mtxBody.m[0][0]);
+
+		cVector3f vCentre;
+		float fVolume = GetSubmergedVolume(NewtonBodyGetCollision(apBody), mtxBody, aSurface, vCentre);
+		if(fVolume <= 0.0001f) return;
+
+		////////////////////////////
+		// Get centre of mass in world space
+		cVector3f vLocalMassCentre;
+		NewtonBodyGetCentreOfMass(apBody, vLocalMassCentre.v);
+		cVector3f vMassCentre = cMath::MatrixMul(mtxBody.GetTranspose(), vLocalMassCentre);
+
+		////////////////////////////
+		// Lift, applied at the centre of the submerged volume
+		cVector3f vForce = avGravity * (-afDensity * fVolume);
+		cVector3f vTorque = cMath::Vector3Cross(vCentre - vMassCentre, vForce);
+
+		////////////////////////////
+		// Drag
+		cVector3f vVel, vOmega;
+		NewtonBodyGetVelocity(apBody, vVel.v);
+		NewtonBodyGetOmega(apBody, vOmega.v);
+		vForce -= vVel * kfBuoyancyLinearDrag;
+		vTorque -= vOmega * kfBuoyancyAngularDrag;
+
+		NewtonBodyAddForce(apBody, vForce.v);
+		NewtonBodyAddTorque(apBody, vTorque.v);
+	}
 
 	//-----------------------------------------------------------------------
 
@@ -506,16 +587,10 @@ namespace hpl {
 		// Create Buoyancy
 		if (pRigidBody->mBuoyancy.mbActive && pRigidBody->mfBuoyancyDensityMul>0)
 		{
-			cVector3f vGravity = pRigidBody->mpWorld->GetGravity();
-
-			gSurfacePlane = pRigidBody->mBuoyancy.mSurface;
-			
-			NewtonBodyAddBuoyancyForce( apBody, 
-										pRigidBody->mBuoyancy.mfDensity * pRigidBody->mfBuoyancyDensityMul,
-										pRigidBody->mBuoyancy.mfLinearViscosity,
-										pRigidBody->mBuoyancy.mfAngularViscosity,
-										vGravity.v, BuoyancyPlaneCallback,
-										pRigidBody);
+			AddBuoyancyForce(	apBody,
+								pRigidBody->mBuoyancy.mfDensity * pRigidBody->mfBuoyancyDensityMul,
+								pRigidBody->mpWorld->GetGravity(),
+								pRigidBody->mBuoyancy.mSurface);
 		}
 
 		////////////////////////////

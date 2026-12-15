@@ -51,8 +51,7 @@ namespace hpl {
 	cPhysicsWorldNewton::cPhysicsWorldNewton()
 		: iPhysicsWorld()
 	{
-		//mpNewtonWorld = NewtonCreate();
-		mpNewtonWorld = NewtonCreate(NULL, NULL);
+		mpNewtonWorld = NewtonCreate();
 
 		if(mpNewtonWorld==NULL){
 			Warning("Couldn't create newton world!\n");
@@ -143,7 +142,7 @@ namespace hpl {
 		mvWorldSizeMin = avMin;
 		mvWorldSizeMax = avMax;
 
-		NewtonSetWorldSize(mpNewtonWorld,avMin.v, avMax.v);
+		//Newton 3 worlds are unbounded, NewtonSetWorldSize no longer exists.
 	}
 
 	cVector3f cPhysicsWorldNewton::GetWorldSizeMin()
@@ -177,19 +176,18 @@ namespace hpl {
 	{
 		mAccuracy = aAccuracy;
 		
+		//Newton 3 replaced NewtonSetSolverModel with an iteration count and removed
+		//NewtonSetFrictionModel. There is no exact solver anymore, so High uses 4 iterations.
 		switch(mAccuracy)
 		{
 		case ePhysicsAccuracy_Low:
-									NewtonSetSolverModel(mpNewtonWorld,1);
-									NewtonSetFrictionModel(mpNewtonWorld,1);
+									NewtonSetSolverIterations(mpNewtonWorld, 1);
 									break;
 		case ePhysicsAccuracy_Medium:
-									NewtonSetSolverModel(mpNewtonWorld,2);
-									NewtonSetFrictionModel(mpNewtonWorld,1);
+									NewtonSetSolverIterations(mpNewtonWorld, 2);
 									break;
 		case ePhysicsAccuracy_High:
-									NewtonSetSolverModel(mpNewtonWorld,0);
-									NewtonSetFrictionModel(mpNewtonWorld,0);
+									NewtonSetSolverIterations(mpNewtonWorld, 4);
 									break;
 		}
 	}
@@ -387,18 +385,18 @@ namespace hpl {
 	//-----------------------------------------------------------------------
 
 	static std::vector<iPhysicsBody*> *gpBodyVec;
-	static void AddNewtonBodyToVector(const NewtonBody* apNewtonBody)//, void* userData)
+	static int AddNewtonBodyToVector(const NewtonBody* apNewtonBody, void* apUserData)
 	{
 		cPhysicsBodyNewton* pBody = (cPhysicsBodyNewton*) NewtonBodyGetUserData(apNewtonBody);
 		gpBodyVec->push_back(pBody);
+		return 1;
 	}
 
 	void cPhysicsWorldNewton::GetBodiesInBV(cBoundingVolume *apBV, std::vector<iPhysicsBody*> *apBodyVec)
 	{
 		gpBodyVec = apBodyVec;
 
-		//NewtonWorldForEachBodyInAABBDo(mpNewtonWorld,apBV->GetMin().v, apBV->GetMax().v,AddNewtonBodyToVector, NULL);
-		NewtonWorldForEachBodyInAABBDo(mpNewtonWorld,apBV->GetMin().v, apBV->GetMax().v,AddNewtonBodyToVector);
+		NewtonWorldForEachBodyInAABBDo(mpNewtonWorld,apBV->GetMin().v, apBV->GetMax().v,AddNewtonBodyToVector, NULL);
 	}
 	
 	//-----------------------------------------------------------------------
@@ -484,14 +482,15 @@ namespace hpl {
 		else return 0;
 	}
 
-	static float RayCastFilterFunc (const NewtonBody* apNewtonBody, const float* apNormalVec, 
-								int alCollisionID, void* apUserData, float afIntersetParam)
+	static float RayCastFilterFunc (const NewtonBody* apNewtonBody, const NewtonCollision* apShapeHit,
+								const float* apHitContact, const float* apNormalVec,
+								dLong alCollisionID, void* apUserData, float afIntersetParam)
 	{
 		cPhysicsBodyNewton* pRigidBody = (cPhysicsBodyNewton*) NewtonBodyGetUserData(apNewtonBody);
 		if(pRigidBody->IsActive()==false) return 1;
 
 		gRayParams.mfT = afIntersetParam;
-		
+
 		//Calculate stuff needed.
 		if(gbRayCalcDist){
 			gRayParams.mfDist = gfRayLength * afIntersetParam;
@@ -502,10 +501,10 @@ namespace hpl {
 		if(gbRayCalcPoint){
 			gRayParams.mvPoint = gvRayOrigin + gvRayDelta * afIntersetParam;
 		}
-		
+
 		//Call the call back
 		bool bRet = gpRayCallback->OnIntersect(pRigidBody,&gRayParams);
-		
+
 		//return correct value.
 		if(bRet) return 1;//afIntersetParam;
 		else return 0;
@@ -546,9 +545,9 @@ namespace hpl {
 
 		
 		if(abUsePrefilter)
-			NewtonWorldRayCast(mpNewtonWorld, avOrigin.v, avEnd.v,RayCastFilterFunc, NULL, RayCastPrefilterFunc);
+			NewtonWorldRayCast(mpNewtonWorld, avOrigin.v, avEnd.v, RayCastFilterFunc, NULL, RayCastPrefilterFunc, 0);
 		else
-			NewtonWorldRayCast(mpNewtonWorld, avOrigin.v, avEnd.v,RayCastFilterFunc, NULL, NULL);
+			NewtonWorldRayCast(mpNewtonWorld, avOrigin.v, avEnd.v, RayCastFilterFunc, NULL, NULL, 0);
 	}
 	
 	//-----------------------------------------------------------------------
@@ -599,7 +598,7 @@ namespace hpl {
 					int lNum = NewtonCollisionCollide(mpNewtonWorld, alMaxPoints,
 												pSubShapeA->GetNewtonCollision(), &(mtxTransposeA.m[0][0]),
 												pSubShapeB->GetNewtonCollision(), &(mtxTransposeB.m[0][0]),
-												mpTempPoints, mpTempNormals, mpTempDepths, 0);
+												mpTempPoints, mpTempNormals, mpTempDepths, NULL, NULL, 0);
 					if(lNum<1) continue;
 					if(lNum > alMaxPoints )lNum = alMaxPoints;
 
@@ -649,7 +648,7 @@ namespace hpl {
 			int lNum = NewtonCollisionCollide(mpNewtonWorld, alMaxPoints,
 										pNewtonShapeA->GetNewtonCollision(), &(mtxTransposeA.m[0][0]),
 										pNewtonShapeB->GetNewtonCollision(), &(mtxTransposeB.m[0][0]),
-										mpTempPoints, mpTempNormals, mpTempDepths, 0);
+										mpTempPoints, mpTempNormals, mpTempDepths, NULL, NULL, 0);
 			
 			if(lNum<1) return false;
 			if(lNum > alMaxPoints )lNum = alMaxPoints;
