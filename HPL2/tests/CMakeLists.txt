@@ -4,4 +4,6 @@
 if(HPL2_VULKAN)
     AddTestTarget(VulkanDeviceTest Vulkan/VulkanDeviceTest.cpp)
     target_include_directories(VulkanDeviceTest PRIVATE ${VMA_INCLUDE_DIR})
+
+    AddTestTarget(VulkanShaderTranslatorTest Vulkan/VulkanShaderTranslatorTest.cpp)
 endif()

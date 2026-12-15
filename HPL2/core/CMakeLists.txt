@@ -303,9 +303,14 @@ if(HPL2_VULKAN)
     endif()
     find_package(Vulkan)
     find_path(VMA_INCLUDE_DIR vma/vk_mem_alloc.h)
-    mark_as_advanced(VMA_INCLUDE_DIR)
+    # Runtime GLSL compiler (shaderc, part of the Vulkan SDK)
+    if(Vulkan_FOUND)
+        get_filename_component(_vulkan_lib_dir "${Vulkan_LIBRARY}" DIRECTORY)
+        find_library(SHADERC_LIBRARY NAMES shaderc_shared HINTS "${_vulkan_lib_dir}")
+    endif()
+    mark_as_advanced(VMA_INCLUDE_DIR SHADERC_LIBRARY)
 
-    if(Vulkan_FOUND AND VMA_INCLUDE_DIR)
+    if(Vulkan_FOUND AND VMA_INCLUDE_DIR AND SHADERC_LIBRARY)
         file(GLOB vulkan_sources RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
             include/impl/vulkan/*
             sources/impl/vulkan/*
@@ -313,7 +318,7 @@ if(HPL2_VULKAN)
         list(APPEND impl_sources ${vulkan_sources})
         message(STATUS "Vulkan backend enabled (${Vulkan_INCLUDE_DIRS})")
     else()
-        message(WARNING "Vulkan SDK or Vulkan Memory Allocator not found, building without the Vulkan backend")
+        message(WARNING "Vulkan SDK (with shaderc) or Vulkan Memory Allocator not found, building without the Vulkan backend")
         set(HPL2_VULKAN OFF)
     endif()
 endif()
@@ -338,7 +343,7 @@ target_compile_definitions(HPL2
 
 if(HPL2_VULKAN)
     target_include_directories(HPL2 PRIVATE ${VMA_INCLUDE_DIR})
-    target_link_libraries(HPL2 Vulkan::Vulkan)
+    target_link_libraries(HPL2 Vulkan::Vulkan ${SHADERC_LIBRARY})
 endif()
 
 if(LINUX)
