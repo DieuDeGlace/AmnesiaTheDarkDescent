@@ -182,7 +182,9 @@ namespace hpl {
 	{
 		if(alVtxToCopy == eFlagBit_All) alVtxToCopy = mVertexFlags;
 
-		cVulkanVertexBuffer *pVtxBuff = hplNew(cVulkanVertexBuffer, (mpGfx, aType, mDrawType, aUsageType, GetVertexNum(), GetIndexNum()));
+		int lVertexNum = GetVertexNum();
+		int lIndexNum = GetIndexNum();
+		cVulkanVertexBuffer *pVtxBuff = hplNew(cVulkanVertexBuffer, (mpGfx, aType, mDrawType, aUsageType, lVertexNum, lIndexNum));
 
 		//Copy the vertices to the new buffer.
 		for(size_t i=0; i<mvElementArrays.size(); ++i)
@@ -200,8 +202,8 @@ namespace hpl {
 		}
 
 		//Copy indices to the new buffer
-		pVtxBuff->ResizeIndices(GetIndexNum());
-		if(GetIndexNum() > 0) memcpy(pVtxBuff->GetIndices(), GetIndices(), GetIndexNum() * sizeof(unsigned int));
+		pVtxBuff->ResizeIndices(lIndexNum);
+		if(lIndexNum > 0) memcpy(pVtxBuff->GetIndices(), GetIndices(), lIndexNum * sizeof(unsigned int));
 
 		pVtxBuff->mbTangents = mbTangents;
 		pVtxBuff->mbHasShadowDouble = mbHasShadowDouble;

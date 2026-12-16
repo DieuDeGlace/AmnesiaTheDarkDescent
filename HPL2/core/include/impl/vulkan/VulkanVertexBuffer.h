@@ -48,7 +48,7 @@ namespace hpl {
 		void UpdateData(tVertexElementFlag aTypes, bool abIndices);
 
 		/**
-		 * The base class version makes an OpenGL buffer, which can not be used without an OpenGL context.
+		 * The base class version makes an OpenGL buffer, which cannot be used without an OpenGL context.
 		 */
 		iVertexBuffer* CreateCopy(	eVertexBufferType aType, eVertexBufferUsageType aUsageType,
 									tVertexElementFlag alVtxToCopy);

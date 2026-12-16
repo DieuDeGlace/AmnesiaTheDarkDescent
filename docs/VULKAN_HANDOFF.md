@@ -19,10 +19,7 @@ This is the state of the HPL2 OpenGL-to-Vulkan port for whoever continues it.
 - Build: `C:\Users\DieuDeGlace\Documents\Amnesia-Vulkan-Tests\build_win64` (VS 2022, vcpkg, cmake at `C:\Tools\cmake-3.28.1-windows-x86_64\bin\cmake.exe`)
 - Vulkan SDK: `C:\VulkanSDK\1.4.363.1` (shaderc via `shaderc_shared.lib`; the runtime needs `shaderc_shared.dll`). VMA 3.5 is at `vma/vk_mem_alloc.h`.
 - CMake globs `HPL2/core/{include,sources}/impl/vulkan`. **Reconfigure** after adding files.
-- Helper script: `C:\Users\DieuDeGlace\AppData\Local\Temp\claude\s\550075678903\scratchpad\vkbuild.ps1`.
-  - Parameters: `-Targets <names>`, `-Configure`.
-  - It replaces the `/*LICENSE*/` first line of new files with the GPL header from `scratchpad\license_header.txt`, normalizes CRLF, builds, and prints `BUILD <t> EXIT=n`.
-  - The scratchpad may have been cleared. If so, recreate the header by copying the top comment of any HPL2 .cpp.
+- New files start with the GPL header comment copied from any HPL2 .cpp, and use CRLF line endings without BOM.
 - Tests (`HPL2/tests/Vulkan/*`, registered in `HPL2/tests/CMakeLists.txt`): VulkanDeviceTest, VulkanShaderTranslatorTest, VulkanSwapChainTest, VulkanRenderTest.
   - Exes are in `build_win64\HPL2\core\tests\Release\`.
   - Before running them: `$env:PATH = "C:\VulkanSDK\1.4.363.1\Bin;<build>\amnesia\src\game\Release;C:\vcpkg\installed\x64-windows\bin;$env:PATH"`.

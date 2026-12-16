@@ -1171,7 +1171,7 @@ bool cLuxBase::InitEngine()
     
 	/////////////////////////
 	// Create the engine
-	tString sRenderer = cString::ToLowerCase(mpMainConfig->GetString("Graphics","Renderer", "OpenGL"));
+	tString sRenderer = cString::ToLowerCase(mpMainConfig->GetString("Graphics", "Renderer", "OpenGL"));
 	eHplAPI rendererAPI = sRenderer == "vulkan" ? eHplAPI_Vulkan : eHplAPI_OpenGL;
 	mpEngine = CreateHPLEngine(rendererAPI, eHplSetup_All, &vars);
 	
