@@ -456,6 +456,48 @@ static void TestVertexBuffers()
 
 //-----------------------------------------------------------------------
 
+static void TestVertexBufferCopy()
+{
+	//The engine copies mesh buffers while the renderers are created and when maps are loaded
+	iVertexBuffer *pSrc = CreateQuadBuffer(eVertexBufferUsageType_Static, cVector2f(0,0), cVector2f(32, gfSize), gRed);
+	iVertexBuffer *pHardware = pSrc->CreateCopy(eVertexBufferType_Hardware, eVertexBufferUsageType_Static, eFlagBit_All);
+	iVertexBuffer *pSoftware = pSrc->CreateCopy(eVertexBufferType_Software, eVertexBufferUsageType_Dynamic,
+												eVertexElementFlag_Position | eVertexElementFlag_Color0);
+	iVertexBuffer *pPosOnly = pSrc->CreateCopy(eVertexBufferType_Hardware, eVertexBufferUsageType_Static, eVertexElementFlag_Position);
+
+	Check(pHardware->GetVertexNum()==4 && pHardware->GetIndexNum()==4, "vertex buffer copy, size");
+	Check(pHardware->GetType()==eVertexBufferType_Hardware && pSoftware->GetType()==eVertexBufferType_Software, "vertex buffer copy, type");
+	Check(pPosOnly->GetFloatArray(eVertexBufferElement_Color0)==NULL, "vertex buffer copy, only the wanted elements");
+
+	ResetScreen();
+	pHardware->Draw();
+	ReadScreen();
+	CheckPixel(8, 32, gRed, "vertex buffer copy, hardware");
+
+	ResetScreen();
+	pSoftware->Draw();
+	ReadScreen();
+	CheckPixel(8, 32, gRed, "vertex buffer copy, software");
+
+	//The copy has its own data
+	SetBufferColor(pHardware, gBlue);
+	ResetScreen();
+	pHardware->Draw();
+	ReadScreen();
+	CheckPixel(8, 32, gBlue, "vertex buffer copy, changed");
+	ResetScreen();
+	pSrc->Draw();
+	ReadScreen();
+	CheckPixel(8, 32, gRed, "vertex buffer copy, source is not changed");
+
+	hplDelete(pPosOnly);
+	hplDelete(pSoftware);
+	hplDelete(pHardware);
+	hplDelete(pSrc);
+}
+
+//-----------------------------------------------------------------------
+
 static void TestBatchAndLines()
 {
 	ResetScreen();
@@ -585,6 +627,7 @@ int main(int argc, char *argv[])
 	TestDepthAndStencil();
 	TestOcclusionQueries();
 	TestVertexBuffers();
+	TestVertexBufferCopy();
 	TestBatchAndLines();
 	TestProgram();
 	TestManyFrames();

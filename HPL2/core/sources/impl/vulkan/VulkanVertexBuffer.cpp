@@ -177,6 +177,42 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	iVertexBuffer* cVulkanVertexBuffer::CreateCopy(	eVertexBufferType aType, eVertexBufferUsageType aUsageType,
+													tVertexElementFlag alVtxToCopy)
+	{
+		if(alVtxToCopy == eFlagBit_All) alVtxToCopy = mVertexFlags;
+
+		cVulkanVertexBuffer *pVtxBuff = hplNew(cVulkanVertexBuffer, (mpGfx, aType, mDrawType, aUsageType, GetVertexNum(), GetIndexNum()));
+
+		//Copy the vertices to the new buffer.
+		for(size_t i=0; i<mvElementArrays.size(); ++i)
+		{
+			cVtxBufferGLElementArray *pSrcElement = mvElementArrays[i];
+			if( (pSrcElement->mFlag & alVtxToCopy) == 0) continue;
+
+			pVtxBuff->CreateElementArray(pSrcElement->mType,pSrcElement->mFormat,pSrcElement->mlElementNum,pSrcElement->mlProgramVarIndex);
+			cVtxBufferGLElementArray *pDestElement = pVtxBuff->GetElementArray(pSrcElement->mType);
+
+			pDestElement->Resize(pSrcElement->Size());
+
+			memcpy(	pDestElement->GetArrayPtr(), pSrcElement->GetArrayPtr(),
+					pSrcElement->Size() * GetVertexFormatByteSize(pSrcElement->mFormat));
+		}
+
+		//Copy indices to the new buffer
+		pVtxBuff->ResizeIndices(GetIndexNum());
+		if(GetIndexNum() > 0) memcpy(pVtxBuff->GetIndices(), GetIndices(), GetIndexNum() * sizeof(unsigned int));
+
+		pVtxBuff->mbTangents = mbTangents;
+		pVtxBuff->mbHasShadowDouble = mbHasShadowDouble;
+
+		pVtxBuff->Compile(0);
+
+		return pVtxBuff;
+	}
+
+	//-----------------------------------------------------------------------
+
 	//////////////////////////////////////////////////////////////////////////
 	// PRIVATE METHODS
 	//////////////////////////////////////////////////////////////////////////

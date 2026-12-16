@@ -69,12 +69,15 @@ Build fixes made during this milestone:
 
 - `VulkanDeviceTest`: PASS, 0 validation errors.
 - `VulkanSwapChainTest`: PASS, 0 validation errors.
-- `VulkanRenderTest`: PASS, 0 validation errors.
+- `VulkanRenderTest`: PASS, 0 validation errors. It now also covers `CreateCopy` on a vertex buffer
+  (hardware and software), the cause of the first in-game startup crash (`VULKAN_CRASH_HANDOFF.md`).
 - `VulkanShaderTranslatorTest`: 114/127 compile (it still exits with 0, read the count). The 13 are preprocessor
   variants of game shaders that reference undeclared local variables. The test enables defines one at a
   time, so a variant that lacks a required base define (for example `deferred_light_frag.glsl`
   with none of `Deferred_32bit` / `Deferred_64bit`, leaving `vPos` undeclared) is not valid GLSL.
-- Not tested yet: anything in the running game.
+- In the running game: the first startup crash (during renderer setup, a NULL GLEW call through
+  `iVertexBufferOpenGL::CreateCopy`) is fixed; see `VULKAN_CRASH_HANDOFF.md`. The rest of gameplay
+  is still untested.
 
 ## Key design decisions (keep these consistent)
 
