@@ -7,4 +7,5 @@ if(HPL2_VULKAN)
 
     AddTestTarget(VulkanShaderTranslatorTest Vulkan/VulkanShaderTranslatorTest.cpp)
     AddTestTarget(VulkanSwapChainTest Vulkan/VulkanSwapChainTest.cpp)
+    AddTestTarget(VulkanRenderTest Vulkan/VulkanRenderTest.cpp)
 endif()

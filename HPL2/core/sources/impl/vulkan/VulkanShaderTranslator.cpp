@@ -688,11 +688,13 @@ namespace hpl {
 					for(size_t i=0; i<vDecls.size(); ++i)
 					{
 						if(vDecls[i].mlArraySize > 0){ *apError = "Sampler arrays are not supported: " + vDecls[i].msName; return false;}
+						int lMax = bVertex ? kVulkanMaxVertexSamplers : kVulkanMaxFragmentSamplers;
+						if((int)apOut->mvSamplers.size() >= lMax){ *apError = "Too many samplers"; return false;}
 
 						cVulkanSamplerVar sampler;
 						sampler.msName = vDecls[i].msName;
 						sampler.mType = samplerType;
-						sampler.mlTempBinding = kVulkanBinding_TempSamplerStart + (int)apOut->mvSamplers.size();
+						sampler.mlTempBinding = (bVertex ? kVulkanBinding_VertexSamplers : kVulkanBinding_FragmentSamplers) + (int)apOut->mvSamplers.size();
 						apOut->mvSamplers.push_back(sampler);
 
 						sSamplerDecls += "layout(set=0, binding=" + cString::ToString(sampler.mlTempBinding) + ") uniform " +

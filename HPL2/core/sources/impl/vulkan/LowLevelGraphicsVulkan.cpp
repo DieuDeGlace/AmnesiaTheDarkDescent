@@ -1,0 +1,2935 @@
+/*LICENSE*/
+
+#include "impl/vulkan/LowLevelGraphicsVulkan.h"
+
+#include "impl/vulkan/VulkanTexture.h"
+#include "impl/vulkan/VulkanGpuProgram.h"
+#include "impl/vulkan/VulkanVertexBuffer.h"
+#include "impl/vulkan/VulkanFrameBuffer.h"
+#include "impl/vulkan/VulkanOcclusionQuery.h"
+#include "impl/SDLFontData.h"
+
+#include "system/LowLevelSystem.h"
+#include "system/Platform.h"
+#include "system/String.h"
+#include "math/Math.h"
+#include "graphics/Bitmap.h"
+
+#include "SDL2/SDL.h"
+#include "SDL2/SDL_syswm.h"
+
+#include <vma/vk_mem_alloc.h>
+
+#include <cstring>
+#include <cstdlib>
+#include <cmath>
+
+namespace hpl {
+
+	//////////////////////////////////////////////////////////////////////////
+	// HELPER CLASSES
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	cVulkanVertexInput::cVulkanVertexInput()
+	{
+		for(int i=0; i<kVulkanAttrib_Count; ++i)
+		{
+			mvBuffer[i] = VK_NULL_HANDLE;
+			mvOffset[i] = 0;
+			mvStride[i] = 0;
+			mvFormat[i] = VK_FORMAT_UNDEFINED;
+		}
+	}
+
+	void cVulkanVertexInput::Set(int alLocation, VkBuffer aBuffer, VkDeviceSize alOffset, unsigned int alStride, VkFormat aFormat)
+	{
+		if(alLocation < 0 || alLocation >= kVulkanAttrib_Count) return;
+		mvBuffer[alLocation] = aBuffer;
+		mvOffset[alLocation] = alOffset;
+		mvStride[alLocation] = alStride;
+		mvFormat[alLocation] = aFormat;
+	}
+
+	//-----------------------------------------------------------------------
+
+	cVulkanPipelineKey::cVulkanPipelineKey()
+	{
+		memset(this, 0, sizeof(cVulkanPipelineKey));
+	}
+
+	bool cVulkanPipelineKey::operator<(const cVulkanPipelineKey& aKey) const
+	{
+		return memcmp(this, &aKey, sizeof(cVulkanPipelineKey)) < 0;
+	}
+
+	cVulkanSamplerKey::cVulkanSamplerKey()
+	{
+		memset(this, 0, sizeof(cVulkanSamplerKey));
+	}
+
+	bool cVulkanSamplerKey::operator<(const cVulkanSamplerKey& aKey) const
+	{
+		return memcmp(this, &aKey, sizeof(cVulkanSamplerKey)) < 0;
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// ENUM CONVERSION
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	VkCompareOp GetVulkanCompareOp(int alFunc)
+	{
+		switch(alFunc)
+		{
+		case 0: return VK_COMPARE_OP_NEVER;
+		case 1: return VK_COMPARE_OP_LESS;
+		case 2: return VK_COMPARE_OP_LESS_OR_EQUAL;
+		case 3: return VK_COMPARE_OP_GREATER;
+		case 4: return VK_COMPARE_OP_GREATER_OR_EQUAL;
+		case 5: return VK_COMPARE_OP_EQUAL;
+		case 6: return VK_COMPARE_OP_NOT_EQUAL;
+		case 7: return VK_COMPARE_OP_ALWAYS;
+		}
+		return VK_COMPARE_OP_ALWAYS;
+	}
+
+	static VkBlendFactor GetVulkanBlendFactor(eBlendFunc aFunc)
+	{
+		switch(aFunc)
+		{
+		case eBlendFunc_Zero:				return VK_BLEND_FACTOR_ZERO;
+		case eBlendFunc_One:				return VK_BLEND_FACTOR_ONE;
+		case eBlendFunc_SrcColor:			return VK_BLEND_FACTOR_SRC_COLOR;
+		case eBlendFunc_OneMinusSrcColor:	return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+		case eBlendFunc_DestColor:			return VK_BLEND_FACTOR_DST_COLOR;
+		case eBlendFunc_OneMinusDestColor:	return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+		case eBlendFunc_SrcAlpha:			return VK_BLEND_FACTOR_SRC_ALPHA;
+		case eBlendFunc_OneMinusSrcAlpha:	return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+		case eBlendFunc_DestAlpha:			return VK_BLEND_FACTOR_DST_ALPHA;
+		case eBlendFunc_OneMinusDestAlpha:	return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+		case eBlendFunc_SrcAlphaSaturate:	return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+		}
+		return VK_BLEND_FACTOR_ONE;
+	}
+
+	static VkStencilOp GetVulkanStencilOp(eStencilOp aOp)
+	{
+		switch(aOp)
+		{
+		case eStencilOp_Keep:			return VK_STENCIL_OP_KEEP;
+		case eStencilOp_Zero:			return VK_STENCIL_OP_ZERO;
+		case eStencilOp_Replace:		return VK_STENCIL_OP_REPLACE;
+		case eStencilOp_Increment:		return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+		case eStencilOp_Decrement:		return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+		case eStencilOp_Invert:			return VK_STENCIL_OP_INVERT;
+		case eStencilOp_IncrementWrap:	return VK_STENCIL_OP_INCREMENT_AND_WRAP;
+		case eStencilOp_DecrementWrap:	return VK_STENCIL_OP_DECREMENT_AND_WRAP;
+		}
+		return VK_STENCIL_OP_KEEP;
+	}
+
+	static VkPrimitiveTopology GetVulkanTopology(eVertexBufferDrawType aType)
+	{
+		switch(aType)
+		{
+		case eVertexBufferDrawType_Tri:			return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+		case eVertexBufferDrawType_TriStrip:	return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+		case eVertexBufferDrawType_TriFan:		return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+		case eVertexBufferDrawType_Quad:		return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;	//Converted before drawing
+		case eVertexBufferDrawType_QuadStrip:	return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;	//Same vertex order as a quad strip
+		case eVertexBufferDrawType_Line:		return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+		case eVertexBufferDrawType_LineLoop:	return VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;		//Converted before drawing
+		case eVertexBufferDrawType_LineStrip:	return VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
+		}
+		return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+	}
+
+	//Sampler types that can read a texture of a type
+	static bool SamplerTypeFits(eVulkanSamplerType aSampler, eVulkanSamplerType aTexture)
+	{
+		if(aSampler == aTexture) return true;
+		if(aSampler == eVulkanSamplerType_2D && aTexture == eVulkanSamplerType_2DShadow) return true;
+		if(aSampler == eVulkanSamplerType_2DShadow && aTexture == eVulkanSamplerType_2D) return true;
+		if(aSampler == eVulkanSamplerType_1D && aTexture == eVulkanSamplerType_1DShadow) return true;
+		if(aSampler == eVulkanSamplerType_1DShadow && aTexture == eVulkanSamplerType_1D) return true;
+		return false;
+	}
+
+	static bool IsShadowSampler(eVulkanSamplerType aType)
+	{
+		return aType == eVulkanSamplerType_1DShadow || aType == eVulkanSamplerType_2DShadow;
+	}
+
+	//-----------------------------------------------------------------------
+
+	//Floats per immediate mode vertex: pos 3, color 4, 5 tex coords of 3
+	#define kImmediateStride (3 + 4 + 5*3)
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// CONSTRUCTORS
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	cLowLevelGraphicsVulkan::cLowLevelGraphicsVulkan()
+	{
+		mlBatchArraySize = 20000;
+		mlVertexCount = 0;
+		mlIndexCount = 0;
+		mlBatchStride = 13;
+		mpVertexArray = (float*)hplMalloc(sizeof(float) * mlBatchStride * mlBatchArraySize);
+		mpIndexArray = (unsigned int*)hplMalloc(sizeof(unsigned int) * mlBatchArraySize);
+
+		mvScreenSize = cVector2l(800,600);
+		mlDisplay = 0;
+		mbFullscreen = false;
+		mbVSync = true;
+		mfGammaCorrection = 1.0f;
+		mbGrab = false;
+		mpScreen = NULL;
+		mbInitHasBeenRun = false;
+
+		mSurface = VK_NULL_HANDLE;
+		memset(&mBackBuffer, 0, sizeof(mBackBuffer));
+		mDepthStencilFormat = VK_FORMAT_UNDEFINED;
+		mDescriptorSetLayout = VK_NULL_HANDLE;
+		mPipelineLayout = VK_NULL_HANDLE;
+		mPipelineCache = VK_NULL_HANDLE;
+
+		for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
+		{
+			mvRingBuffer[i] = VK_NULL_HANDLE;
+			mvRingAlloc[i] = NULL;
+			mvRingData[i] = NULL;
+			mvQueryPool[i] = VK_NULL_HANDLE;
+			mvQueryPoolFrame[i] = 0xFFFFFFFF;
+		}
+		mlRingSize = 32*1024*1024;
+		mlRingGeneration = 0;
+		mlUniformAlign = 256;
+		mCurRingBuffer = VK_NULL_HANDLE;
+		mpCurRingData = NULL;
+		mlCurRingSize = 0;
+		mlRingOffset = 0;
+
+		mbRenderingActive = false;
+		mCurrentCmd = VK_NULL_HANDLE;
+
+		mlQueryCount = 8192;
+		mlQueryUsed = 0;
+		mlActiveQuery = -1;
+		mbQueryPoolFullWarned = false;
+		mbClearMaskWarned = false;
+
+		for(int i=0; i<eVulkanSamplerType_LastEnum; ++i) mvDummyTexture[i] = NULL;
+
+		for(int i=0; i<eMatrix_LastEnum; ++i) mvMatrixStack[i].push_back(cMatrixf::Identity);
+		for(int i=0; i<kMaxTextureUnits; ++i) mvCurrentTexture[i] = NULL;
+		mpCurrentProgram = NULL;
+		for(int i=0; i<5; ++i) mvImmediateTexCoord[i] = cVector3f(0,0,0);
+
+		SetupDefaultState();
+	}
+
+	//-----------------------------------------------------------------------
+
+	cLowLevelGraphicsVulkan::~cLowLevelGraphicsVulkan()
+	{
+		VkDevice device = mDevice.GetDevice();
+		if(device)
+		{
+			if(mDevice.IsFrameStarted())
+			{
+				EndRendering();
+				mDevice.EndFrame();
+			}
+			mDevice.WaitIdle();
+
+			//Objects owned by the backend
+			for(std::map<unsigned int, cVulkanProgram*>::iterator it = m_mapFixedFunctionPrograms.begin(); it != m_mapFixedFunctionPrograms.end(); ++it)
+				hplDelete(it->second);
+			m_mapFixedFunctionPrograms.clear();
+			for(size_t i=0; i<mvFixedFunctionShaders.size(); ++i) hplDelete(mvFixedFunctionShaders[i]);
+			mvFixedFunctionShaders.clear();
+
+			for(int i=0; i<eVulkanSamplerType_LastEnum; ++i)
+			{
+				if(mvDummyTexture[i]) hplDelete(mvDummyTexture[i]);
+				mvDummyTexture[i] = NULL;
+			}
+
+			for(std::map<cVulkanPipelineKey, VkPipeline>::iterator it = m_mapPipelines.begin(); it != m_mapPipelines.end(); ++it)
+				vkDestroyPipeline(device, it->second, NULL);
+			m_mapPipelines.clear();
+			for(std::map<cVulkanSamplerKey, VkSampler>::iterator it = m_mapSamplers.begin(); it != m_mapSamplers.end(); ++it)
+				vkDestroySampler(device, it->second, NULL);
+			m_mapSamplers.clear();
+
+			if(mPipelineCache) vkDestroyPipelineCache(device, mPipelineCache, NULL);
+			if(mPipelineLayout) vkDestroyPipelineLayout(device, mPipelineLayout, NULL);
+			if(mDescriptorSetLayout) vkDestroyDescriptorSetLayout(device, mDescriptorSetLayout, NULL);
+
+			for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
+			{
+				if(mvQueryPool[i]) vkDestroyQueryPool(device, mvQueryPool[i], NULL);
+				if(mvRingBuffer[i]) vmaDestroyBuffer(mDevice.GetAllocator(), mvRingBuffer[i], (VmaAllocation)mvRingAlloc[i]);
+			}
+
+			DestroyBackBuffer();
+			mSwapChain.Destroy();
+		}
+		if(mSurface && mDevice.GetInstance())
+		{
+			vkDestroySurfaceKHR(mDevice.GetInstance(), mSurface, NULL);
+			mSurface = VK_NULL_HANDLE;
+		}
+		mDevice.Destroy();
+
+		hplFree(mpVertexArray);
+		hplFree(mpIndexArray);
+
+		if(mpScreen) SDL_DestroyWindow(mpScreen);
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// GENERAL SETUP
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	bool cLowLevelGraphicsVulkan::Init(	int alWidth, int alHeight, int alDisplay, int alBpp, int abFullscreen, int alMultisampling,
+										eGpuProgramFormat aGpuProgramFormat,const tString& asWindowCaption,
+										const cVector2l &avWindowPos)
+	{
+		mvScreenSize.x = alWidth;
+		mvScreenSize.y = alHeight;
+		mlDisplay = alDisplay;
+		mbFullscreen = abFullscreen ? true : false;
+
+		if(alMultisampling > 0) Log(" Multisampling is not supported by the Vulkan renderer yet, turned off\n");
+
+		////////////////////////////////
+		// Window, no OpenGL context
+		unsigned int lFlags = 0;
+		if(alWidth == 0 && alHeight == 0)
+		{
+			mvScreenSize = cVector2l(800,600);
+			lFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+		}
+		else if(abFullscreen)
+		{
+			lFlags |= SDL_WINDOW_FULLSCREEN;
+		}
+
+		Log(" Setting video mode: %d x %d - %d bpp\n",alWidth, alHeight, alBpp);
+		mpScreen = SDL_CreateWindow(asWindowCaption.c_str(),
+									SDL_WINDOWPOS_CENTERED_DISPLAY(mlDisplay), SDL_WINDOWPOS_CENTERED_DISPLAY(mlDisplay),
+									mvScreenSize.x, mvScreenSize.y, lFlags);
+		if(mpScreen==NULL)
+		{
+			Error("Could not set display mode setting a lower one! %s\n", SDL_GetError());
+			mvScreenSize = cVector2l(640,480);
+			mpScreen = SDL_CreateWindow(asWindowCaption.c_str(),
+										SDL_WINDOWPOS_CENTERED_DISPLAY(mlDisplay), SDL_WINDOWPOS_CENTERED_DISPLAY(mlDisplay),
+										mvScreenSize.x, mvScreenSize.y, lFlags);
+			if(mpScreen==NULL)
+			{
+				FatalError("Unable to initialize display! %s\n", SDL_GetError());
+				return false;
+			}
+			cPlatform::CreateMessageBox(_W("Warning!"),_W("Could not set displaymode and 640x480 is used instead!\n"));
+		}
+		{
+			int w,h;
+			SDL_GetWindowSize(mpScreen, &w, &h);
+			mvScreenSize = cVector2l(w, h);
+		}
+		if(mbGrab) SetWindowGrab(true);
+
+		SDL_SysWMinfo wmInfo;
+		SDL_VERSION(&wmInfo.version);
+		if(SDL_GetWindowWMInfo(mpScreen, &wmInfo)==SDL_FALSE)
+		{
+			FatalError("Could not get the native window: %s\n", SDL_GetError());
+			return false;
+		}
+		void *pNativeWindow = NULL;
+	#ifdef WIN32
+		pNativeWindow = wmInfo.info.win.window;
+	#endif
+
+		////////////////////////////////
+		// Vulkan
+		const char *pValidation = getenv("HPL_VULKAN_VALIDATION");
+		bool bValidation = pValidation && pValidation[0]=='1';
+
+		std::vector<const char*> vExtensions;
+		cVulkanSwapChain::GetInstanceExtensions(vExtensions);
+		if(mDevice.CreateInstance(vExtensions, bValidation)==false)
+		{
+			FatalError("Could not create a Vulkan instance! Is a Vulkan 1.3 driver installed?\n");
+			return false;
+		}
+
+		mSurface = cVulkanSwapChain::CreateSurface(mDevice.GetInstance(), pNativeWindow);
+		if(mSurface == VK_NULL_HANDLE)
+		{
+			FatalError("Could not create a Vulkan surface for the window!\n");
+			return false;
+		}
+
+		if(InitDevice(mSurface, bValidation)==false) return false;
+
+		if(mSwapChain.Create(&mDevice, mSurface, mvScreenSize.x, mvScreenSize.y, mbVSync)==false)
+		{
+			FatalError("Could not create the Vulkan swap chain!\n");
+			return false;
+		}
+		if(CreateBackBuffer(mvScreenSize.x, mvScreenSize.y)==false) return false;
+
+		mShaderCompiler.SetCacheDir(_W("vulkan_shader_cache"));
+
+		SetupDefaultState();
+		ShowCursor(false);
+
+		mfGammaCorrection = 1.0f;
+		SDL_SetWindowBrightness(mpScreen, mfGammaCorrection);
+
+		mbInitHasBeenRun = true;
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cLowLevelGraphicsVulkan::InitOffscreen(int alWidth, int alHeight, bool abValidation)
+	{
+		mvScreenSize = cVector2l(alWidth, alHeight);
+
+		std::vector<const char*> vExtensions;
+		if(mDevice.CreateInstance(vExtensions, abValidation)==false) return false;
+		if(InitDevice(VK_NULL_HANDLE, abValidation)==false) return false;
+		if(CreateBackBuffer(alWidth, alHeight)==false) return false;
+
+		SetupDefaultState();
+		mbInitHasBeenRun = true;
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cLowLevelGraphicsVulkan::InitDevice(VkSurfaceKHR aSurface, bool abValidation)
+	{
+		cVulkanDeviceSettings settings;
+		settings.mbValidation = abValidation;
+		settings.mSurface = aSurface;
+		if(mDevice.Init(settings)==false)
+		{
+			FatalError("Could not set up a Vulkan device! The Vulkan renderer needs Vulkan 1.3 with BC texture compression.\n");
+			return false;
+		}
+		VkDevice device = mDevice.GetDevice();
+		const VkPhysicalDeviceProperties& props = mDevice.GetProperties();
+
+		////////////////////////////////
+		// Depth stencil format (24/8 in OpenGL)
+		VkFormatProperties formatProps;
+		vkGetPhysicalDeviceFormatProperties(mDevice.GetPhysicalDevice(), VK_FORMAT_D32_SFLOAT_S8_UINT, &formatProps);
+		if(formatProps.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+			mDepthStencilFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
+		else
+			mDepthStencilFormat = VK_FORMAT_D24_UNORM_S8_UINT;
+
+		if(CreatePipelineLayout()==false) return false;
+
+		VkPipelineCacheCreateInfo cacheInfo = {};
+		cacheInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+		vkCreatePipelineCache(device, &cacheInfo, NULL, &mPipelineCache);
+
+		////////////////////////////////
+		// Ring buffers and query pools, one per frame in flight
+		mlUniformAlign = props.limits.minUniformBufferOffsetAlignment;
+		if(mlUniformAlign < 16) mlUniformAlign = 16;
+
+		for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
+		{
+			if(CreateRingBlock(mlRingSize, &mvRingBuffer[i], &mvRingAlloc[i], &mvRingData[i])==false)
+			{
+				FatalError("Could not create the Vulkan ring buffer!\n");
+				return false;
+			}
+
+			VkQueryPoolCreateInfo queryInfo = {};
+			queryInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+			queryInfo.queryType = VK_QUERY_TYPE_OCCLUSION;
+			queryInfo.queryCount = mlQueryCount;
+			vkCreateQueryPool(device, &queryInfo, NULL, &mvQueryPool[i]);
+		}
+
+		CreateDummyTextures();
+
+		Log("  Vulkan device: %s\n", props.deviceName);
+		Log("  Vulkan API: %d.%d.%d, driver %u\n", VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
+				VK_VERSION_PATCH(props.apiVersion), props.driverVersion);
+		Log("  Depth stencil format: %d\n", mDepthStencilFormat);
+		Log("  Anisotropic filtering: %d (max %d)\n", GetCaps(eGraphicCaps_AnisotropicFiltering), GetCaps(eGraphicCaps_MaxAnisotropicFiltering));
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cLowLevelGraphicsVulkan::CreateRingBlock(VkDeviceSize alSize, VkBuffer *apBuffer, void **apAlloc, unsigned char **apData)
+	{
+		VkBufferCreateInfo bufferInfo = {};
+		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bufferInfo.size = alSize;
+		bufferInfo.usage =	VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+							VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+
+		VmaAllocationCreateInfo allocInfo = {};
+		allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+		allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+		allocInfo.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+
+		VmaAllocation alloc = NULL;
+		VmaAllocationInfo mapped;
+		if(vmaCreateBuffer(mDevice.GetAllocator(), &bufferInfo, &allocInfo, apBuffer, &alloc, &mapped) != VK_SUCCESS)
+		{
+			*apBuffer = VK_NULL_HANDLE;
+			return false;
+		}
+		*apAlloc = alloc;
+		*apData = (unsigned char*)mapped.pMappedData;
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cLowLevelGraphicsVulkan::CreatePipelineLayout()
+	{
+		std::vector<VkDescriptorSetLayoutBinding> vBindings;
+
+		VkDescriptorSetLayoutBinding binding = {};
+		binding.descriptorCount = 1;
+
+		binding.binding = kVulkanBinding_VertexUniforms;
+		binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+		vBindings.push_back(binding);
+
+		binding.binding = kVulkanBinding_FragmentUniforms;
+		binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+		vBindings.push_back(binding);
+
+		binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		for(int i=0; i<kVulkanMaxFragmentSamplers; ++i)
+		{
+			binding.binding = kVulkanBinding_FragmentSamplers + i;
+			binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+			vBindings.push_back(binding);
+		}
+		for(int i=0; i<kVulkanMaxVertexSamplers; ++i)
+		{
+			binding.binding = kVulkanBinding_VertexSamplers + i;
+			binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+			vBindings.push_back(binding);
+		}
+
+		VkDescriptorSetLayoutCreateInfo layoutInfo = {};
+		layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+		layoutInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+		layoutInfo.bindingCount = (unsigned int)vBindings.size();
+		layoutInfo.pBindings = &vBindings[0];
+		if(vkCreateDescriptorSetLayout(mDevice.GetDevice(), &layoutInfo, NULL, &mDescriptorSetLayout) != VK_SUCCESS)
+		{
+			FatalError("Could not create the Vulkan descriptor set layout!\n");
+			return false;
+		}
+
+		VkPipelineLayoutCreateInfo pipelineLayoutInfo = {};
+		pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+		pipelineLayoutInfo.setLayoutCount = 1;
+		pipelineLayoutInfo.pSetLayouts = &mDescriptorSetLayout;
+		if(vkCreatePipelineLayout(mDevice.GetDevice(), &pipelineLayoutInfo, NULL, &mPipelineLayout) != VK_SUCCESS)
+		{
+			FatalError("Could not create the Vulkan pipeline layout!\n");
+			return false;
+		}
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::CreateDummyTextures()
+	{
+		//What OpenGL gives for a unit with no complete texture: (0,0,0,1)
+		unsigned char vBlack[4] = { 0, 0, 0, 255 };
+
+		static const eTextureType vTypes[eVulkanSamplerType_LastEnum] = {
+			eTextureType_1D, eTextureType_2D, eTextureType_Rect, eTextureType_CubeMap, eTextureType_3D, eTextureType_1D, eTextureType_2D };
+
+		for(int i=0; i<eVulkanSamplerType_LastEnum; ++i)
+		{
+			cVulkanTexture *pTex = hplNew(cVulkanTexture, ("VulkanDummy", vTypes[i], eTextureUsage_Normal, this));
+			pTex->SetUseMipMaps(false);
+			if(IsShadowSampler((eVulkanSamplerType)i))
+			{
+				//Depth 1, so the comparison passes
+				pTex->CreateFromRawData(cVector3l(1,1,1), ePixelFormat_Depth32, NULL);
+				pTex->SetCompareMode(eTextureCompareMode_RToTexture);
+				pTex->SetCompareFunc(eTextureCompareFunc_LessOrEqual);
+			}
+			else
+			{
+				pTex->CreateFromRawData(cVector3l(1,1,1), ePixelFormat_RGBA, vBlack);
+			}
+			pTex->SetWrapSTR(eTextureWrap_ClampToEdge);
+			pTex->SetFilter(eTextureFilter_Nearest);
+			mvDummyTexture[i] = pTex;
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cLowLevelGraphicsVulkan::CreateBackBuffer(int alWidth, int alHeight)
+	{
+		cVulkanDevice *pDevice = &mDevice;
+		mBackBuffer.mvSize = cVector2l(alWidth, alHeight);
+
+		VkImageCreateInfo imageInfo = {};
+		imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+		imageInfo.imageType = VK_IMAGE_TYPE_2D;
+		imageInfo.extent.width = alWidth;
+		imageInfo.extent.height = alHeight;
+		imageInfo.extent.depth = 1;
+		imageInfo.mipLevels = 1;
+		imageInfo.arrayLayers = 1;
+		imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+		imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+		imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+		VmaAllocationCreateInfo allocInfo = {};
+		allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+
+		//Color
+		imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+		imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+		VmaAllocation colorAlloc = NULL;
+		if(vmaCreateImage(pDevice->GetAllocator(), &imageInfo, &allocInfo, &mBackBuffer.mColorImage, &colorAlloc, NULL) != VK_SUCCESS)
+		{
+			FatalError("Could not create the Vulkan back buffer!\n");
+			return false;
+		}
+		mBackBuffer.mpColorAlloc = colorAlloc;
+
+		//Depth and stencil
+		imageInfo.format = mDepthStencilFormat;
+		imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+		VmaAllocation depthAlloc = NULL;
+		if(vmaCreateImage(pDevice->GetAllocator(), &imageInfo, &allocInfo, &mBackBuffer.mDepthImage, &depthAlloc, NULL) != VK_SUCCESS)
+		{
+			FatalError("Could not create the Vulkan depth buffer!\n");
+			return false;
+		}
+		mBackBuffer.mpDepthAlloc = depthAlloc;
+
+		VkImageViewCreateInfo viewInfo = {};
+		viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		viewInfo.subresourceRange.levelCount = 1;
+		viewInfo.subresourceRange.layerCount = 1;
+
+		viewInfo.image = mBackBuffer.mColorImage;
+		viewInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+		viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		vkCreateImageView(pDevice->GetDevice(), &viewInfo, NULL, &mBackBuffer.mColorView);
+
+		viewInfo.image = mBackBuffer.mDepthImage;
+		viewInfo.format = mDepthStencilFormat;
+		viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+		vkCreateImageView(pDevice->GetDevice(), &viewInfo, NULL, &mBackBuffer.mDepthView);
+
+		//Into the general layout, cleared like OpenGL does at start
+		VkCommandBuffer cmd = pDevice->BeginSingleTimeCommands();
+		cVulkanDevice::TransitionImage(cmd, mBackBuffer.mColorImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+										VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+		cVulkanDevice::TransitionImage(cmd, mBackBuffer.mDepthImage, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+										VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+										VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+		VkClearColorValue clearColor = {{ 0, 0, 0, 0 }};
+		VkImageSubresourceRange colorRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+		vkCmdClearColorImage(cmd, mBackBuffer.mColorImage, VK_IMAGE_LAYOUT_GENERAL, &clearColor, 1, &colorRange);
+		VkClearDepthStencilValue clearDepth = { 1.0f, 0 };
+		VkImageSubresourceRange depthRange = { VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1 };
+		vkCmdClearDepthStencilImage(cmd, mBackBuffer.mDepthImage, VK_IMAGE_LAYOUT_GENERAL, &clearDepth, 1, &depthRange);
+
+		VkMemoryBarrier2 barrier = {};
+		barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+		barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+		barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+		VkDependencyInfo dep = {};
+		dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+		dep.memoryBarrierCount = 1;
+		dep.pMemoryBarriers = &barrier;
+		vkCmdPipelineBarrier2(cmd, &dep);
+		pDevice->EndSingleTimeCommands(cmd);
+
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::DestroyBackBuffer()
+	{
+		VkDevice device = mDevice.GetDevice();
+		if(device==VK_NULL_HANDLE) return;
+
+		if(mBackBuffer.mColorView) vkDestroyImageView(device, mBackBuffer.mColorView, NULL);
+		if(mBackBuffer.mDepthView) vkDestroyImageView(device, mBackBuffer.mDepthView, NULL);
+		if(mBackBuffer.mColorImage) vmaDestroyImage(mDevice.GetAllocator(), mBackBuffer.mColorImage, (VmaAllocation)mBackBuffer.mpColorAlloc);
+		if(mBackBuffer.mDepthImage) vmaDestroyImage(mDevice.GetAllocator(), mBackBuffer.mDepthImage, (VmaAllocation)mBackBuffer.mpDepthAlloc);
+		memset(&mBackBuffer, 0, sizeof(mBackBuffer));
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetupDefaultState()
+	{
+		//Same as the OpenGL backend sets up
+		for(int i=0; i<4; ++i) mvColorWrite[i] = true;
+		mbDepthWrite = true;
+
+		mbCullActive = true;
+		mCullMode = eCullMode_CounterClockwise;
+
+		mbDepthTestActive = true;
+		mDepthTestFunc = eDepthTestFunc_LessOrEqual;
+
+		mbAlphaTestActive = false;
+		mAlphaTestFunc = eAlphaTestFunc_GreaterOrEqual;
+		mfAlphaTestFuncRef = 0.6f;
+
+		mbStencilActive = false;
+		mlStencilWriteMask = 0xFFFFFFFF;
+		for(int i=0; i<2; ++i)
+		{
+			mvStencilFunc[i] = eStencilFunc_Always;
+			mvStencilFailOp[i] = eStencilOp_Keep;
+			mvStencilZFailOp[i] = eStencilOp_Keep;
+			mvStencilZPassOp[i] = eStencilOp_Keep;
+		}
+		mlStencilRef = 0;
+		mlStencilMask = 0xFFFFFFFF;
+
+		mbScissorActive = false;
+		mvScissorPos = 0;
+		mvScissorSize = mvScreenSize;
+
+		for(int i=0; i<kMaxClipPlanes; ++i)
+		{
+			mvClipPlanes[i] = cPlanef(0,0,0,0);
+			mvClipPlanesEye[i] = cPlanef(0,0,0,0);
+			mvClipPlaneActive[i] = false;
+		}
+
+		mCurrentColor = cColor(1,1,1,1);
+		mbBlendActive = false;
+		mvBlendFunc[0] = eBlendFunc_One;
+		mvBlendFunc[1] = eBlendFunc_Zero;
+		mvBlendFunc[2] = eBlendFunc_One;
+		mvBlendFunc[3] = eBlendFunc_Zero;
+
+		mbPolygonOffsetActive = false;
+		mfPolygonOffsetBias = 0;
+		mfPolygonOffsetSlope = 0;
+
+		mClearColor = cColor(0,0,0,0);
+		mfClearDepth = 1.0f;
+		mlClearStencil = 0;
+
+		mpFrameBuffer = NULL;
+		mvFrameBufferPos = 0;
+		mvFrameBufferSize = mvScreenSize;
+		mvFrameBufferTotalSize = mvScreenSize;
+	}
+
+	//-----------------------------------------------------------------------
+
+	int cLowLevelGraphicsVulkan::GetCaps(eGraphicCaps aType)
+	{
+		switch(aType)
+		{
+		case eGraphicCaps_TextureTargetRectangle:	return 1;
+		case eGraphicCaps_VertexBufferObject:		return 1;
+		case eGraphicCaps_TwoSideStencil:			return 1;
+		case eGraphicCaps_MaxTextureImageUnits:		return kVulkanMaxFragmentSamplers;
+		case eGraphicCaps_MaxTextureCoordUnits:		return kMaxTextureUnits;
+		case eGraphicCaps_MaxUserClipPlanes:		return 4;
+		case eGraphicCaps_AnisotropicFiltering:		return mDevice.GetDevice() && mDevice.GetAnisotropySupported() ? 1 : 0;
+		case eGraphicCaps_MaxAnisotropicFiltering:
+			if(mDevice.GetDevice()==VK_NULL_HANDLE || mDevice.GetAnisotropySupported()==false) return 0;
+			return (int)mDevice.GetProperties().limits.maxSamplerAnisotropy;
+		case eGraphicCaps_Multisampling:			return 0;
+		case eGraphicCaps_TextureCompression:		return 1;
+		case eGraphicCaps_TextureCompression_DXTC:	return 1;
+		case eGraphicCaps_AutoGenerateMipMaps:		return 1;
+		case eGraphicCaps_RenderToTexture:			return 1;
+		case eGraphicCaps_MaxDrawBuffers:			return kMaxDrawColorBuffers;
+		case eGraphicCaps_PackedDepthStencil:		return 1;
+		case eGraphicCaps_TextureFloat:				return 1;
+		case eGraphicCaps_PolygonOffset:			return 1;
+		case eGraphicCaps_ShaderModel_2:			return 1;
+		case eGraphicCaps_ShaderModel_3:			return mbForceShaderModel3And4Off ? 0 : 1;
+		case eGraphicCaps_ShaderModel_4:			return mbForceShaderModel3And4Off ? 0 : 1;
+		case eGraphicCaps_OGL_ATIFragmentShader:	return 0;
+		case eGraphicCaps_MaxColorRenderTargets:	return kMaxDrawColorBuffers;
+		}
+		return 0;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::ShowCursor(bool abX)
+	{
+		SDL_ShowCursor(abX ? SDL_ENABLE : SDL_DISABLE);
+	}
+
+	void cLowLevelGraphicsVulkan::SetWindowGrab(bool abX)
+	{
+		mbGrab = abX;
+		if(mpScreen) SDL_SetWindowGrab(mpScreen, abX ? SDL_TRUE : SDL_FALSE);
+	}
+
+	void cLowLevelGraphicsVulkan::SetRelativeMouse(bool abX)
+	{
+		SDL_SetRelativeMouseMode(abX ? SDL_TRUE : SDL_FALSE);
+	}
+
+	void cLowLevelGraphicsVulkan::SetWindowCaption(const tString &asName)
+	{
+		if(mpScreen) SDL_SetWindowTitle(mpScreen, asName.c_str());
+	}
+
+	bool cLowLevelGraphicsVulkan::GetWindowMouseFocus()
+	{
+		return mpScreen && (SDL_GetWindowFlags(mpScreen) & SDL_WINDOW_MOUSE_FOCUS) != 0;
+	}
+
+	bool cLowLevelGraphicsVulkan::GetWindowInputFocus()
+	{
+		return mpScreen && (SDL_GetWindowFlags(mpScreen) & SDL_WINDOW_INPUT_FOCUS) != 0;
+	}
+
+	bool cLowLevelGraphicsVulkan::GetWindowIsVisible()
+	{
+		return mpScreen && (SDL_GetWindowFlags(mpScreen) & SDL_WINDOW_SHOWN) != 0;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetVsyncActive(bool abX, bool abAdaptive)
+	{
+		if(mbVSync == abX) return;
+		mbVSync = abX;
+
+		if(mSurface && mDevice.GetDevice())
+		{
+			if(mDevice.IsFrameStarted())
+			{
+				EndRendering();
+				mDevice.EndFrame();
+			}
+			mDevice.WaitIdle();
+			mSwapChain.Recreate(mvScreenSize.x, mvScreenSize.y, mbVSync);
+		}
+	}
+
+	void cLowLevelGraphicsVulkan::SetMultisamplingActive(bool abX)
+	{
+	}
+
+	void cLowLevelGraphicsVulkan::SetGammaCorrection(float afX)
+	{
+		mfGammaCorrection = afX;
+		if(mpScreen) SDL_SetWindowBrightness(mpScreen, mfGammaCorrection);
+	}
+
+	float cLowLevelGraphicsVulkan::GetGammaCorrection()
+	{
+		return mfGammaCorrection;
+	}
+
+	cVector2f cLowLevelGraphicsVulkan::GetScreenSizeFloat()
+	{
+		return cVector2f((float)mvScreenSize.x, (float)mvScreenSize.y);
+	}
+
+	const cVector2l& cLowLevelGraphicsVulkan::GetScreenSizeInt()
+	{
+		return mvScreenSize;
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// DATA CREATION
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	iFontData* cLowLevelGraphicsVulkan::CreateFontData(const tString &asName)
+	{
+		return hplNew( cSDLFontData, (asName, this) );
+	}
+
+	iTexture* cLowLevelGraphicsVulkan::CreateTexture(const tString &asName, eTextureType aType, eTextureUsage aUsage)
+	{
+		return hplNew( cVulkanTexture, (asName, aType, aUsage, this) );
+	}
+
+	iVertexBuffer* cLowLevelGraphicsVulkan::CreateVertexBuffer(	eVertexBufferType aType,
+																eVertexBufferDrawType aDrawType,
+																eVertexBufferUsageType aUsageType,
+																int alReserveVtxSize,int alReserveIdxSize)
+	{
+		return hplNew( cVulkanVertexBuffer, (this, aType, aDrawType, aUsageType, alReserveVtxSize, alReserveIdxSize) );
+	}
+
+	iGpuProgram* cLowLevelGraphicsVulkan::CreateGpuProgram(const tString& asName)
+	{
+		return hplNew( cVulkanProgram, (asName, this) );
+	}
+
+	iGpuShader* cLowLevelGraphicsVulkan::CreateGpuShader(const tString& asName, eGpuShaderType aType)
+	{
+		return hplNew( cVulkanShader, (asName, aType, this) );
+	}
+
+	iFrameBuffer* cLowLevelGraphicsVulkan::CreateFrameBuffer(const tString& asName)
+	{
+		cVulkanFrameBuffer *pFrameBuffer = hplNew( cVulkanFrameBuffer, (asName, this) );
+		mvFrameBuffers.push_back(pFrameBuffer);
+		return pFrameBuffer;
+	}
+
+	iDepthStencilBuffer* cLowLevelGraphicsVulkan::CreateDepthStencilBuffer(const cVector2l& avSize, int alDepthBits, int alStencilBits)
+	{
+		return hplNew( cVulkanDepthStencilBuffer, (this, avSize, alDepthBits, alStencilBits) );
+	}
+
+	iOcclusionQuery* cLowLevelGraphicsVulkan::CreateOcclusionQuery()
+	{
+		return hplNew( cVulkanOcclusionQuery, (this) );
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// FRAME CONTROL
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::BeginFrameIfNeeded()
+	{
+		if(mDevice.IsFrameStarted()) return;
+
+		mCurrentCmd = mDevice.BeginFrame();
+		mbRenderingActive = false;
+		mlActiveQuery = -1;
+
+		ResetRingForFrame();
+
+		int lIdx = mDevice.GetCurrentFrameIndex();
+		vkCmdResetQueryPool(mCurrentCmd, mvQueryPool[lIdx], 0, mlQueryCount);
+		mvQueryPoolFrame[lIdx] = mDevice.GetFrameCount();
+		mlQueryUsed = 0;
+	}
+
+	//-----------------------------------------------------------------------
+
+	VkCommandBuffer cLowLevelGraphicsVulkan::GetCommandBuffer()
+	{
+		BeginFrameIfNeeded();
+		return mCurrentCmd;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::ResetRingForFrame()
+	{
+		int lIdx = mDevice.GetCurrentFrameIndex();
+		mCurRingBuffer = mvRingBuffer[lIdx];
+		mpCurRingData = mvRingData[lIdx];
+		mlCurRingSize = mlRingSize;
+		mlRingOffset = 0;
+		++mlRingGeneration;
+	}
+
+	//-----------------------------------------------------------------------
+
+	cVulkanRingAlloc cLowLevelGraphicsVulkan::AllocRing(VkDeviceSize alSize, VkDeviceSize alAlign)
+	{
+		BeginFrameIfNeeded();
+
+		if(alAlign < 4) alAlign = 4;
+		VkDeviceSize lOffset = ((mlRingOffset + alAlign - 1) / alAlign) * alAlign;
+
+		//Full, take an extra block that is freed when the GPU is done with this frame
+		if(lOffset + alSize > mlCurRingSize)
+		{
+			VkDeviceSize lBlockSize = alSize > mlRingSize ? alSize : mlRingSize;
+			VkBuffer buffer;
+			void *pAlloc;
+			unsigned char *pData;
+			if(CreateRingBlock(lBlockSize, &buffer, &pAlloc, &pData)==false)
+			{
+				FatalError("Out of memory for the Vulkan ring buffer (%d bytes)\n", (int)lBlockSize);
+				cVulkanRingAlloc failed = { VK_NULL_HANDLE, 0, NULL };
+				return failed;
+			}
+			mDevice.DeferDelete(eVulkanDeferredType_Buffer, (unsigned long long)buffer, pAlloc);
+			mCurRingBuffer = buffer;
+			mpCurRingData = pData;
+			mlCurRingSize = lBlockSize;
+			lOffset = 0;
+		}
+
+		cVulkanRingAlloc ret;
+		ret.mBuffer = mCurRingBuffer;
+		ret.mlOffset = lOffset;
+		ret.mpData = mpCurRingData + lOffset;
+		mlRingOffset = lOffset + alSize;
+		return ret;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::FullBarrier()
+	{
+		VkCommandBuffer cmd = GetCommandBuffer();
+
+		VkMemoryBarrier2 barrier = {};
+		barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+		barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+		barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+
+		VkDependencyInfo dep = {};
+		dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+		dep.memoryBarrierCount = 1;
+		dep.pMemoryBarriers = &barrier;
+		vkCmdPipelineBarrier2(cmd, &dep);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::EndRendering()
+	{
+		if(mbRenderingActive==false) return;
+
+		//A query can not go on outside the rendering it started in
+		if(mlActiveQuery >= 0)
+		{
+			vkCmdEndQuery(mCurrentCmd, mvQueryPool[mDevice.GetCurrentFrameIndex()], mlActiveQuery);
+			mlActiveQuery = -1;
+		}
+
+		vkCmdEndRendering(mCurrentCmd);
+		mbRenderingActive = false;
+		FullBarrier();
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::FlushAndWait()
+	{
+		if(mDevice.IsFrameStarted()==false) return;
+
+		EndRendering();
+		mCurrentCmd = mDevice.FlushFrame();
+	}
+
+	//-----------------------------------------------------------------------
+
+	cVector2l cLowLevelGraphicsVulkan::GetRenderTargetSize()
+	{
+		if(mpFrameBuffer) return static_cast<cVulkanFrameBuffer*>(mpFrameBuffer)->GetAttachmentMinSize();
+		return mBackBuffer.mvSize;
+	}
+
+	void cLowLevelGraphicsVulkan::GetRenderTargetFormats(cVulkanPipelineKey *apKey)
+	{
+		if(mpFrameBuffer)
+		{
+			cVulkanFrameBuffer *pFrameBuffer = static_cast<cVulkanFrameBuffer*>(mpFrameBuffer);
+			VkImageView vViews[kMaxDrawColorBuffers];
+			VkFormat vFormats[kMaxDrawColorBuffers];
+			apKey->mlColorFormatNum = pFrameBuffer->GetColorTargets(vViews, vFormats);
+			for(int i=0; i<apKey->mlColorFormatNum; ++i) apKey->mlColorFormat[i] = vFormats[i];
+			apKey->mlDepthFormat = pFrameBuffer->GetDepthFormat();
+			apKey->mlStencilFormat = pFrameBuffer->GetStencilFormat();
+		}
+		else
+		{
+			apKey->mlColorFormatNum = 1;
+			apKey->mlColorFormat[0] = VK_FORMAT_R8G8B8A8_UNORM;
+			apKey->mlDepthFormat = mDepthStencilFormat;
+			apKey->mlStencilFormat = mDepthStencilFormat;
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::BeginRenderingIfNeeded()
+	{
+		if(mbRenderingActive) return;
+		VkCommandBuffer cmd = GetCommandBuffer();
+
+		VkRenderingAttachmentInfo vColor[kMaxDrawColorBuffers];
+		VkRenderingAttachmentInfo depth = {};
+		VkRenderingAttachmentInfo stencil = {};
+		int lColorNum = 0;
+		VkImageView depthView = VK_NULL_HANDLE;
+		VkImageView stencilView = VK_NULL_HANDLE;
+		VkImageView vViews[kMaxDrawColorBuffers];
+
+		if(mpFrameBuffer)
+		{
+			cVulkanFrameBuffer *pFrameBuffer = static_cast<cVulkanFrameBuffer*>(mpFrameBuffer);
+			VkFormat vFormats[kMaxDrawColorBuffers];
+			lColorNum = pFrameBuffer->GetColorTargets(vViews, vFormats);
+			depthView = pFrameBuffer->GetDepthView();
+			stencilView = pFrameBuffer->GetStencilView();
+		}
+		else
+		{
+			lColorNum = 1;
+			vViews[0] = mBackBuffer.mColorView;
+			depthView = mBackBuffer.mDepthView;
+			stencilView = mBackBuffer.mDepthView;
+		}
+
+		for(int i=0; i<lColorNum; ++i)
+		{
+			VkRenderingAttachmentInfo info = {};
+			info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+			info.imageView = vViews[i];
+			info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+			info.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+			info.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+			vColor[i] = info;
+		}
+
+		depth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+		depth.imageView = depthView;
+		depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+		depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+		stencil = depth;
+		stencil.imageView = stencilView;
+
+		cVector2l vSize = GetRenderTargetSize();
+
+		VkRenderingInfo renderingInfo = {};
+		renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+		renderingInfo.renderArea.extent.width = vSize.x > 0 ? vSize.x : 1;
+		renderingInfo.renderArea.extent.height = vSize.y > 0 ? vSize.y : 1;
+		renderingInfo.layerCount = 1;
+		renderingInfo.colorAttachmentCount = lColorNum;
+		renderingInfo.pColorAttachments = lColorNum ? vColor : NULL;
+		renderingInfo.pDepthAttachment = depthView ? &depth : NULL;
+		renderingInfo.pStencilAttachment = stencilView ? &stencil : NULL;
+
+		vkCmdBeginRendering(cmd, &renderingInfo);
+		mbRenderingActive = true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// FRAME BUFFER OPERATIONS
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::ClearFrameBuffer(tClearFrameBufferFlag aFlags)
+	{
+		BeginRenderingIfNeeded();
+
+		cVulkanPipelineKey formats;
+		GetRenderTargetFormats(&formats);
+
+		VkClearAttachment vClears[kMaxDrawColorBuffers+1];
+		int lClearNum = 0;
+
+		//Like glClear, the write masks are respected
+		if(aFlags & eClearFrameBufferFlag_Color)
+		{
+			bool bAny = mvColorWrite[0] || mvColorWrite[1] || mvColorWrite[2] || mvColorWrite[3];
+			bool bAll = mvColorWrite[0] && mvColorWrite[1] && mvColorWrite[2] && mvColorWrite[3];
+			if(bAny && !bAll && mbClearMaskWarned==false)
+			{
+				Warning("Vulkan: clearing with a partial color write mask clears all channels\n");
+				mbClearMaskWarned = true;
+			}
+			if(bAny)
+			{
+				for(int i=0; i<formats.mlColorFormatNum; ++i)
+				{
+					if(formats.mlColorFormat[i] == VK_FORMAT_UNDEFINED) continue;
+					VkClearAttachment& clear = vClears[lClearNum++];
+					clear.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+					clear.colorAttachment = i;
+					clear.clearValue.color.float32[0] = mClearColor.r;
+					clear.clearValue.color.float32[1] = mClearColor.g;
+					clear.clearValue.color.float32[2] = mClearColor.b;
+					clear.clearValue.color.float32[3] = mClearColor.a;
+				}
+			}
+		}
+
+		VkImageAspectFlags depthAspect = 0;
+		if((aFlags & eClearFrameBufferFlag_Depth) && mbDepthWrite && formats.mlDepthFormat != VK_FORMAT_UNDEFINED)
+			depthAspect |= VK_IMAGE_ASPECT_DEPTH_BIT;
+		if((aFlags & eClearFrameBufferFlag_Stencil) && (mlStencilWriteMask & 0xFF) && formats.mlStencilFormat != VK_FORMAT_UNDEFINED)
+			depthAspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
+		if(depthAspect)
+		{
+			VkClearAttachment& clear = vClears[lClearNum++];
+			clear.aspectMask = depthAspect;
+			clear.colorAttachment = 0;
+			clear.clearValue.depthStencil.depth = mfClearDepth;
+			clear.clearValue.depthStencil.stencil = (unsigned int)mlClearStencil;
+		}
+		if(lClearNum == 0) return;
+
+		//Scissor limits clears, the viewport does not
+		cVector2l vSize = GetRenderTargetSize();
+		int lX0 = 0, lY0 = 0, lX1 = vSize.x, lY1 = vSize.y;
+		if(mbScissorActive)
+		{
+			lX0 = cMath::Max(lX0, mvScissorPos.x);
+			lY0 = cMath::Max(lY0, mvScissorPos.y);
+			lX1 = cMath::Min(lX1, mvScissorPos.x + mvScissorSize.x);
+			lY1 = cMath::Min(lY1, mvScissorPos.y + mvScissorSize.y);
+		}
+		if(lX1 <= lX0 || lY1 <= lY0) return;
+
+		VkClearRect rect = {};
+		rect.rect.offset.x = lX0;
+		rect.rect.offset.y = lY0;
+		rect.rect.extent.width = lX1 - lX0;
+		rect.rect.extent.height = lY1 - lY0;
+		rect.baseArrayLayer = 0;
+		rect.layerCount = 1;
+		vkCmdClearAttachments(mCurrentCmd, lClearNum, vClears, 1, &rect);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetClearColor(const cColor& aCol){ mClearColor = aCol;}
+	void cLowLevelGraphicsVulkan::SetClearDepth(float afDepth){ mfClearDepth = afDepth;}
+	void cLowLevelGraphicsVulkan::SetClearStencil(int alVal){ mlClearStencil = alVal;}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::GetReadImage(VkImage *apImage, VkFormat *apFormat, int *apMip, int *apLayer, cVector2l *apSize)
+	{
+		*apImage = VK_NULL_HANDLE;
+		*apMip = 0;
+		*apLayer = 0;
+		if(mpFrameBuffer)
+		{
+			cVulkanAttachment *pAttachment = static_cast<cVulkanFrameBuffer*>(mpFrameBuffer)->GetReadAttachment();
+			if(pAttachment == NULL || pAttachment->mpTexture == NULL) return;
+			cVulkanImage *pImage = pAttachment->mpTexture->GetImage(0);
+			if(pImage == NULL) return;
+			*apImage = pImage->mImage;
+			*apFormat = pImage->mFormat;
+			*apMip = pAttachment->mlMipLevel;
+			*apLayer = pAttachment->mlLayer;
+			*apSize = cVector2l(pAttachment->mpTexture->GetSize().x >> pAttachment->mlMipLevel,
+								pAttachment->mpTexture->GetSize().y >> pAttachment->mlMipLevel);
+			if(apSize->x < 1) apSize->x = 1;
+			if(apSize->y < 1) apSize->y = 1;
+		}
+		else
+		{
+			*apImage = mBackBuffer.mColorImage;
+			*apFormat = VK_FORMAT_R8G8B8A8_UNORM;
+			*apSize = mBackBuffer.mvSize;
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::CopyFrameBufferToTexure(	iTexture* apTex, const cVector2l &avPos,
+															const cVector2l &avSize, const cVector2l &avTexOffset)
+	{
+		if(apTex==NULL) return;
+
+		cVector2l vSize = avSize;
+		if(vSize.x <= 0) vSize.x = mvFrameBufferSize.x;
+		if(vSize.y <= 0) vSize.y = mvFrameBufferSize.y;
+
+		//Same numbers as OpenGL, the memory layout is the same
+		cVector2l vPos = mvFrameBufferPos + avPos;
+		vPos.y = (mvFrameBufferTotalSize.y - vSize.y)-vPos.y;
+
+		cVector2l vTexPos = avTexOffset;
+		vTexPos.y = (apTex->GetHeight() - vSize.y)-vTexPos.y;
+
+		SetTexture(0, apTex);
+
+		cVulkanTexture *pTex = static_cast<cVulkanTexture*>(apTex);
+		cVulkanImage *pDst = pTex->GetImage(0);
+		if(pDst == NULL || pTex->IsDepth()) return;
+
+		VkImage srcImage;
+		VkFormat srcFormat = VK_FORMAT_UNDEFINED;
+		int lSrcMip, lSrcLayer;
+		cVector2l vSrcSize;
+		GetReadImage(&srcImage, &srcFormat, &lSrcMip, &lSrcLayer, &vSrcSize);
+		if(srcImage == VK_NULL_HANDLE) return;
+
+		//Clip to both images (OpenGL does the same)
+		int sx = vPos.x, sy = vPos.y, dx = vTexPos.x, dy = vTexPos.y, w = vSize.x, h = vSize.y;
+		if(sx < 0){ dx -= sx; w += sx; sx = 0;}
+		if(sy < 0){ dy -= sy; h += sy; sy = 0;}
+		if(dx < 0){ sx -= dx; w += dx; dx = 0;}
+		if(dy < 0){ sy -= dy; h += dy; dy = 0;}
+		w = cMath::Min(w, cMath::Min(vSrcSize.x - sx, apTex->GetWidth() - dx));
+		h = cMath::Min(h, cMath::Min(vSrcSize.y - sy, apTex->GetHeight() - dy));
+		if(w <= 0 || h <= 0) return;
+
+		EndRendering();
+		FullBarrier();
+		VkCommandBuffer cmd = mCurrentCmd;
+
+		if(srcFormat == pDst->mFormat)
+		{
+			VkImageCopy region = {};
+			region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			region.srcSubresource.mipLevel = lSrcMip;
+			region.srcSubresource.baseArrayLayer = lSrcLayer;
+			region.srcSubresource.layerCount = 1;
+			region.srcOffset.x = sx; region.srcOffset.y = sy;
+			region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			region.dstSubresource.layerCount = 1;
+			region.dstOffset.x = dx; region.dstOffset.y = dy;
+			region.extent.width = w; region.extent.height = h; region.extent.depth = 1;
+			vkCmdCopyImage(cmd, srcImage, VK_IMAGE_LAYOUT_GENERAL, pDst->mImage, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+		}
+		else
+		{
+			VkImageBlit blit = {};
+			blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			blit.srcSubresource.mipLevel = lSrcMip;
+			blit.srcSubresource.baseArrayLayer = lSrcLayer;
+			blit.srcSubresource.layerCount = 1;
+			blit.srcOffsets[0].x = sx; blit.srcOffsets[0].y = sy; blit.srcOffsets[0].z = 0;
+			blit.srcOffsets[1].x = sx + w; blit.srcOffsets[1].y = sy + h; blit.srcOffsets[1].z = 1;
+			blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			blit.dstSubresource.layerCount = 1;
+			blit.dstOffsets[0].x = dx; blit.dstOffsets[0].y = dy; blit.dstOffsets[0].z = 0;
+			blit.dstOffsets[1].x = dx + w; blit.dstOffsets[1].y = dy + h; blit.dstOffsets[1].z = 1;
+			vkCmdBlitImage(cmd, srcImage, VK_IMAGE_LAYOUT_GENERAL, pDst->mImage, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_NEAREST);
+		}
+
+		FullBarrier();
+	}
+
+	//-----------------------------------------------------------------------
+
+	cBitmap* cLowLevelGraphicsVulkan::CopyFrameBufferToBitmap(const cVector2l &avScreenPos, const cVector2l &avScreenSize)
+	{
+		cVector2l vSize = avScreenSize;
+		if(vSize.x <= 0) vSize.x = mvFrameBufferSize.x;
+		if(vSize.y <= 0) vSize.y = mvFrameBufferSize.y;
+
+		cVector2l vPos = mvFrameBufferPos + avScreenPos;
+		vPos.y = (mvFrameBufferTotalSize.y - vSize.y)-vPos.y;
+
+		ePixelFormat pixelFormat = ePixelFormat_RGBA;
+		if(mpFrameBuffer)
+		{
+			iFrameBufferAttachment *pColorBuffer = mpFrameBuffer->GetColorBuffer(0);
+			if(pColorBuffer && pColorBuffer->GetFrameBufferAttachmentType() == eFrameBufferAttachment_Texture)
+				pixelFormat = static_cast<iTexture*>(pColorBuffer)->GetPixelFormat();
+		}
+
+		cBitmap *pBitmap = hplNew(cBitmap, () );
+		pBitmap->CreateData(cVector3l(vSize.x, vSize.y,1),pixelFormat,0,0);
+		unsigned char *pDest = pBitmap->GetData(0,0)->mpData;
+		int lDestBpp = GetBytesPerPixel(pixelFormat);
+		memset(pDest, 0, (size_t)vSize.x * vSize.y * lDestBpp);
+
+		VkImage srcImage;
+		VkFormat srcFormat = VK_FORMAT_UNDEFINED;
+		int lSrcMip, lSrcLayer;
+		cVector2l vSrcSize;
+		GetReadImage(&srcImage, &srcFormat, &lSrcMip, &lSrcLayer, &vSrcSize);
+		if(srcImage == VK_NULL_HANDLE) return pBitmap;
+		if(srcFormat != VK_FORMAT_R8G8B8A8_UNORM && srcFormat != VK_FORMAT_B8G8R8A8_UNORM)
+		{
+			Warning("Vulkan: reading back frame buffer format %d is not supported\n", srcFormat);
+			return pBitmap;
+		}
+
+		int lX0 = cMath::Max(vPos.x, 0), lY0 = cMath::Max(vPos.y, 0);
+		int lX1 = cMath::Min(vPos.x + vSize.x, vSrcSize.x), lY1 = cMath::Min(vPos.y + vSize.y, vSrcSize.y);
+		if(lX1 <= lX0 || lY1 <= lY0) return pBitmap;
+		int lW = lX1 - lX0, lH = lY1 - lY0;
+
+		//Copy to a host buffer and wait for it
+		VkBufferCreateInfo bufferInfo = {};
+		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bufferInfo.size = (VkDeviceSize)lW * lH * 4;
+		bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		VmaAllocationCreateInfo allocInfo = {};
+		allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+		allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+		VkBuffer buffer;
+		VmaAllocation alloc;
+		VmaAllocationInfo mapped;
+		if(vmaCreateBuffer(mDevice.GetAllocator(), &bufferInfo, &allocInfo, &buffer, &alloc, &mapped) != VK_SUCCESS) return pBitmap;
+
+		EndRendering();
+		FullBarrier();
+		VkBufferImageCopy region = {};
+		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		region.imageSubresource.mipLevel = lSrcMip;
+		region.imageSubresource.baseArrayLayer = lSrcLayer;
+		region.imageSubresource.layerCount = 1;
+		region.imageOffset.x = lX0;
+		region.imageOffset.y = lY0;
+		region.imageExtent.width = lW;
+		region.imageExtent.height = lH;
+		region.imageExtent.depth = 1;
+		vkCmdCopyImageToBuffer(mCurrentCmd, srcImage, VK_IMAGE_LAYOUT_GENERAL, buffer, 1, &region);
+		FullBarrier();
+		FlushAndWait();
+
+		vmaInvalidateAllocation(mDevice.GetAllocator(), alloc, 0, VK_WHOLE_SIZE);
+		const unsigned char *pSrc = (const unsigned char*)mapped.pMappedData;
+		bool bSrcBGR = srcFormat == VK_FORMAT_B8G8R8A8_UNORM;
+		bool bDstBGR = pixelFormat == ePixelFormat_BGR || pixelFormat == ePixelFormat_BGRA;
+		for(int y=0; y<lH; ++y)
+		for(int x=0; x<lW; ++x)
+		{
+			const unsigned char *pPixel = pSrc + ((size_t)y*lW + x)*4;
+			unsigned char vRGBA[4] = { pPixel[0], pPixel[1], pPixel[2], pPixel[3] };
+			if(bSrcBGR != bDstBGR){ unsigned char t = vRGBA[0]; vRGBA[0] = vRGBA[2]; vRGBA[2] = t;}
+
+			int lDX = lX0 - vPos.x + x;
+			int lDY = lY0 - vPos.y + y;
+			unsigned char *pOut = pDest + ((size_t)lDY*vSize.x + lDX)*lDestBpp;
+			for(int c=0; c<lDestBpp && c<4; ++c) pOut[c] = vRGBA[c];
+		}
+
+		vmaDestroyBuffer(mDevice.GetAllocator(), buffer, alloc);
+		return pBitmap;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cLowLevelGraphicsVulkan::ReadBackBuffer(std::vector<unsigned char>& avPixels)
+	{
+		int lW = mBackBuffer.mvSize.x, lH = mBackBuffer.mvSize.y;
+		avPixels.resize((size_t)lW*lH*4);
+
+		VkBufferCreateInfo bufferInfo = {};
+		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bufferInfo.size = avPixels.size();
+		bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		VmaAllocationCreateInfo allocInfo = {};
+		allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+		allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+		VkBuffer buffer;
+		VmaAllocation alloc;
+		VmaAllocationInfo mapped;
+		if(vmaCreateBuffer(mDevice.GetAllocator(), &bufferInfo, &allocInfo, &buffer, &alloc, &mapped) != VK_SUCCESS) return false;
+
+		GetCommandBuffer();
+		EndRendering();
+		FullBarrier();
+		VkBufferImageCopy region = {};
+		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		region.imageSubresource.layerCount = 1;
+		region.imageExtent.width = lW;
+		region.imageExtent.height = lH;
+		region.imageExtent.depth = 1;
+		vkCmdCopyImageToBuffer(mCurrentCmd, mBackBuffer.mColorImage, VK_IMAGE_LAYOUT_GENERAL, buffer, 1, &region);
+		FullBarrier();
+		FlushAndWait();
+
+		vmaInvalidateAllocation(mDevice.GetAllocator(), alloc, 0, VK_WHOLE_SIZE);
+		memcpy(&avPixels[0], mapped.pMappedData, avPixels.size());
+		vmaDestroyBuffer(mDevice.GetAllocator(), buffer, alloc);
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::WaitAndFinishRendering()
+	{
+		if(mDevice.IsFrameStarted()) FlushAndWait();
+		else mDevice.WaitIdle();
+	}
+
+	void cLowLevelGraphicsVulkan::FlushRendering()
+	{
+		//Commands are submitted at the end of the frame
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SwapBuffers()
+	{
+		VkCommandBuffer cmd = GetCommandBuffer();
+		EndRendering();
+		FullBarrier();
+
+		if(mSurface)
+		{
+			cVulkanFrame *pFrame = mDevice.GetCurrentFrame();
+			if(mSwapChain.Acquire(pFrame->mImageAvailable))
+			{
+				VkImage swapImage = mSwapChain.GetImage();
+				cVulkanDevice::TransitionImage(	cmd, swapImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+												VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
+												VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+				//The back buffer has the OpenGL row order (bottom row first), flip it
+				VkImageBlit blit = {};
+				blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+				blit.srcSubresource.layerCount = 1;
+				blit.srcOffsets[0].x = 0; blit.srcOffsets[0].y = mBackBuffer.mvSize.y; blit.srcOffsets[0].z = 0;
+				blit.srcOffsets[1].x = mBackBuffer.mvSize.x; blit.srcOffsets[1].y = 0; blit.srcOffsets[1].z = 1;
+				blit.dstSubresource = blit.srcSubresource;
+				blit.dstOffsets[1].x = mSwapChain.GetWidth(); blit.dstOffsets[1].y = mSwapChain.GetHeight(); blit.dstOffsets[1].z = 1;
+				VkFilter filter = (mSwapChain.GetWidth()==mBackBuffer.mvSize.x && mSwapChain.GetHeight()==mBackBuffer.mvSize.y) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+				vkCmdBlitImage(cmd, mBackBuffer.mColorImage, VK_IMAGE_LAYOUT_GENERAL, swapImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, filter);
+
+				cVulkanDevice::TransitionImage(	cmd, swapImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+												VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+												VK_PIPELINE_STAGE_2_NONE, 0);
+				mSwapChain.SetImageLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+
+				mDevice.EndFrame(pFrame->mImageAvailable, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, mSwapChain.GetPresentSemaphore());
+				mSwapChain.Present();
+				return;
+			}
+		}
+
+		mDevice.EndFrame();
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetCurrentFrameBuffer(iFrameBuffer* apFrameBuffer, const cVector2l &avPos, const cVector2l& avSize)
+	{
+		//Always rebound, like the OpenGL backend
+		EndRendering();
+
+		iFrameBuffer *pPrevFrameBuffer = mpFrameBuffer;
+		mpFrameBuffer = apFrameBuffer;
+
+		//Post tasks like generating mipmaps
+		if(pPrevFrameBuffer) pPrevFrameBuffer->PostBindUpdate();
+
+		if(mpFrameBuffer)	mvFrameBufferTotalSize = mpFrameBuffer->GetSize();
+		else				mvFrameBufferTotalSize = mvScreenSize;
+
+		cVector2l vFrameBufferSize = avSize;
+		if(vFrameBufferSize.x <0 || vFrameBufferSize.y<0) vFrameBufferSize = mvFrameBufferTotalSize;
+
+		mvFrameBufferSize = vFrameBufferSize;
+		mvFrameBufferPos = avPos;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetFrameBufferDrawTargets(int *apTargets, int alNumOfTargets)
+	{
+		if(mpFrameBuffer==NULL) return;
+		EndRendering();
+		static_cast<cVulkanFrameBuffer*>(mpFrameBuffer)->SetDrawTargets(apTargets, alNumOfTargets);
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// RENDER STATE
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetColorWriteActive(bool abR,bool abG,bool abB,bool abA)
+	{
+		mvColorWrite[0] = abR; mvColorWrite[1] = abG; mvColorWrite[2] = abB; mvColorWrite[3] = abA;
+	}
+
+	void cLowLevelGraphicsVulkan::SetDepthWriteActive(bool abX){ mbDepthWrite = abX;}
+	void cLowLevelGraphicsVulkan::SetCullActive(bool abX){ mbCullActive = abX;}
+	void cLowLevelGraphicsVulkan::SetCullMode(eCullMode aMode){ mCullMode = aMode;}
+	void cLowLevelGraphicsVulkan::SetDepthTestActive(bool abX){ mbDepthTestActive = abX;}
+	void cLowLevelGraphicsVulkan::SetDepthTestFunc(eDepthTestFunc aFunc){ mDepthTestFunc = aFunc;}
+	void cLowLevelGraphicsVulkan::SetAlphaTestActive(bool abX){ mbAlphaTestActive = abX;}
+
+	void cLowLevelGraphicsVulkan::SetAlphaTestFunc(eAlphaTestFunc aFunc,float afRef)
+	{
+		mAlphaTestFunc = aFunc;
+		mfAlphaTestFuncRef = afRef;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetStencilActive(bool abX){ mbStencilActive = abX;}
+	void cLowLevelGraphicsVulkan::SetStencilWriteMask(unsigned int alMask){ mlStencilWriteMask = alMask;}
+
+	void cLowLevelGraphicsVulkan::SetStencil(	eStencilFunc aFunc,int alRef, unsigned int aMask,
+												eStencilOp aFailOp,eStencilOp aZFailOp,eStencilOp aZPassOp)
+	{
+		//One sided, the same for both faces
+		for(int i=0; i<2; ++i)
+		{
+			mvStencilFunc[i] = aFunc;
+			mvStencilFailOp[i] = aFailOp;
+			mvStencilZFailOp[i] = aZFailOp;
+			mvStencilZPassOp[i] = aZPassOp;
+		}
+		mlStencilRef = alRef;
+		mlStencilMask = aMask;
+	}
+
+	void cLowLevelGraphicsVulkan::SetStencilTwoSide(eStencilFunc aFrontFunc,eStencilFunc aBackFunc,
+													int alRef, unsigned int aMask,
+													eStencilOp aFrontFailOp,eStencilOp aFrontZFailOp,eStencilOp aFrontZPassOp,
+													eStencilOp aBackFailOp,eStencilOp aBackZFailOp,eStencilOp aBackZPassOp)
+	{
+		mvStencilFunc[0] = aFrontFunc;
+		mvStencilFailOp[0] = aFrontFailOp;
+		mvStencilZFailOp[0] = aFrontZFailOp;
+		mvStencilZPassOp[0] = aFrontZPassOp;
+		mvStencilFunc[1] = aBackFunc;
+		mvStencilFailOp[1] = aBackFailOp;
+		mvStencilZFailOp[1] = aBackZFailOp;
+		mvStencilZPassOp[1] = aBackZPassOp;
+		mlStencilRef = alRef;
+		mlStencilMask = aMask;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetScissorActive(bool abX){ mbScissorActive = abX;}
+
+	void cLowLevelGraphicsVulkan::SetScissorRect(const cVector2l& avPos, const cVector2l& avSize)
+	{
+		//Converted with the frame buffer size of now, like glScissor
+		cVector2l vFrameBufferSize;
+		if(mpFrameBuffer)	vFrameBufferSize = mpFrameBuffer->GetSize();
+		else				vFrameBufferSize = mvScreenSize;
+
+		mvScissorPos = cVector2l(avPos.x, (vFrameBufferSize.y - avPos.y)-avSize.y);
+		mvScissorSize = avSize;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetClipPlane(int alIdx, const cPlanef& aPlane)
+	{
+		if(alIdx < 0 || alIdx >= kMaxClipPlanes) return;
+		mvClipPlanes[alIdx] = aPlane;
+
+		//Like glClipPlane, stored in eye space with the model view matrix of now
+		cMatrixf mtxInv = cMath::MatrixInverse(mvMatrixStack[eMatrix_ModelView].back());
+		float vP[4] = { aPlane.a, aPlane.b, aPlane.c, aPlane.d };
+		float vE[4];
+		for(int j=0; j<4; ++j)
+		{
+			vE[j] = 0;
+			for(int i=0; i<4; ++i) vE[j] += vP[i] * mtxInv.m[i][j];
+		}
+		mvClipPlanesEye[alIdx] = cPlanef(vE[0], vE[1], vE[2], vE[3]);
+	}
+
+	cPlanef cLowLevelGraphicsVulkan::GetClipPlane(int alIdx)
+	{
+		return mvClipPlanes[alIdx];
+	}
+
+	void cLowLevelGraphicsVulkan::SetClipPlaneActive(int alIdx, bool abX)
+	{
+		if(alIdx < 0 || alIdx >= kMaxClipPlanes) return;
+		mvClipPlaneActive[alIdx] = abX;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetColor(const cColor &aColor){ mCurrentColor = aColor;}
+	void cLowLevelGraphicsVulkan::SetBlendActive(bool abX){ mbBlendActive = abX;}
+
+	void cLowLevelGraphicsVulkan::SetBlendFunc(eBlendFunc aSrcFactor, eBlendFunc aDestFactor)
+	{
+		mvBlendFunc[0] = aSrcFactor;
+		mvBlendFunc[1] = aDestFactor;
+		mvBlendFunc[2] = aSrcFactor;
+		mvBlendFunc[3] = aDestFactor;
+	}
+
+	void cLowLevelGraphicsVulkan::SetBlendFuncSeparate(	eBlendFunc aSrcFactorColor, eBlendFunc aDestFactorColor,
+														eBlendFunc aSrcFactorAlpha, eBlendFunc aDestFactorAlpha)
+	{
+		mvBlendFunc[0] = aSrcFactorColor;
+		mvBlendFunc[1] = aDestFactorColor;
+		mvBlendFunc[2] = aSrcFactorAlpha;
+		mvBlendFunc[3] = aDestFactorAlpha;
+	}
+
+	void cLowLevelGraphicsVulkan::SetPolygonOffsetActive(bool abX){ mbPolygonOffsetActive = abX;}
+
+	void cLowLevelGraphicsVulkan::SetPolygonOffset(float afBias,float afSlopeScaleBias)
+	{
+		mfPolygonOffsetBias = afBias;
+		mfPolygonOffsetSlope = afSlopeScaleBias;
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// MATRIX
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::PushMatrix(eMatrix aMtxType)
+	{
+		cMatrixf mtx = mvMatrixStack[aMtxType].back();
+		mvMatrixStack[aMtxType].push_back(mtx);
+	}
+
+	void cLowLevelGraphicsVulkan::PopMatrix(eMatrix aMtxType)
+	{
+		if(mvMatrixStack[aMtxType].size() > 1) mvMatrixStack[aMtxType].pop_back();
+	}
+
+	void cLowLevelGraphicsVulkan::SetIdentityMatrix(eMatrix aMtxType)
+	{
+		mvMatrixStack[aMtxType].back() = cMatrixf::Identity;
+	}
+
+	void cLowLevelGraphicsVulkan::SetMatrix(eMatrix aMtxType, const cMatrixf& a_mtxA)
+	{
+		mvMatrixStack[aMtxType].back() = a_mtxA;
+	}
+
+	//glOrtho as a matrix (same layout as cMatrixf, rows first)
+	static cMatrixf GetOrthoMatrix(float l, float r, float b, float t, float n, float f)
+	{
+		return cMatrixf(	2.0f/(r-l),	0,			0,				-(r+l)/(r-l),
+							0,			2.0f/(t-b),	0,				-(t+b)/(t-b),
+							0,			0,			-2.0f/(f-n),	-(f+n)/(f-n),
+							0,			0,			0,				1);
+	}
+
+	void cLowLevelGraphicsVulkan::SetOrthoProjection(const cVector2f& avSize, float afMin, float afMax)
+	{
+		mvMatrixStack[eMatrix_Projection].back() = GetOrthoMatrix(0, avSize.x, avSize.y, 0, afMin, afMax);
+	}
+
+	void cLowLevelGraphicsVulkan::SetOrthoProjection(const cVector3f& avMin, const cVector3f& avMax)
+	{
+		mvMatrixStack[eMatrix_Projection].back() = GetOrthoMatrix(avMin.x, avMax.x, avMax.y, avMin.y, avMin.z, avMax.z);
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// TEXTURE OPERATIONS
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetTexture(unsigned int alUnit,iTexture* apTex)
+	{
+		if(alUnit >= kMaxTextureUnits) return;
+		mvCurrentTexture[alUnit] = apTex;
+	}
+
+	void cLowLevelGraphicsVulkan::SetActiveTextureUnit(unsigned int alUnit)
+	{
+	}
+
+	void cLowLevelGraphicsVulkan::SetTextureEnv(eTextureParam aParam, int alVal)
+	{
+		//Fixed function combiners are not used by the engine, textures are always modulated
+	}
+
+	void cLowLevelGraphicsVulkan::SetTextureConstantColor(const cColor &aColor)
+	{
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// DRAWING
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetCurrentProgram(cVulkanProgram *apProgram)
+	{
+		mpCurrentProgram = apProgram;
+	}
+
+	//-----------------------------------------------------------------------
+
+	cVulkanProgram* cLowLevelGraphicsVulkan::GetFixedFunctionProgram()
+	{
+		//Key: texture type + 1 of units 0-4, 3 bits each
+		unsigned int lKey = 0;
+		for(int i=0; i<5; ++i)
+		{
+			if(mvCurrentTexture[i]) lKey |= (unsigned int)(mvCurrentTexture[i]->GetType()+1) << (i*3);
+		}
+
+		std::map<unsigned int, cVulkanProgram*>::iterator it = m_mapFixedFunctionPrograms.find(lKey);
+		if(it != m_mapFixedFunctionPrograms.end()) return it->second;
+
+		////////////////////////////////
+		// Old style GLSL, run through the same translator as the game shaders
+		tString sVtx = "void main()\n{\n\tgl_Position = ftransform();\n\tgl_FrontColor = gl_Color;\n";
+		tString sFrag;
+		tString sFragBody = "void main()\n{\n\tvec4 vColor = gl_Color;\n";
+		for(int i=0; i<5; ++i)
+		{
+			unsigned int lType = (lKey >> (i*3)) & 7;
+			if(lType == 0) continue;
+			eTextureType type = (eTextureType)(lType-1);
+
+			tString sUnit = cString::ToString(i);
+			if(i==0)	sVtx += "\tgl_TexCoord[0] = gl_TextureMatrix[0] * gl_MultiTexCoord0;\n";
+			else		sVtx += "\tgl_TexCoord[" + sUnit + "] = gl_MultiTexCoord" + sUnit + ";\n";
+
+			tString sCoord = "gl_TexCoord[" + sUnit + "]";
+			switch(type)
+			{
+			case eTextureType_1D:		sFrag += "uniform sampler1D hplTex" + sUnit + ";\n"; sFragBody += "\tvColor *= texture1D(hplTex" + sUnit + ", " + sCoord + ".x);\n"; break;
+			case eTextureType_2D:		sFrag += "uniform sampler2D hplTex" + sUnit + ";\n"; sFragBody += "\tvColor *= texture2D(hplTex" + sUnit + ", " + sCoord + ".xy);\n"; break;
+			case eTextureType_Rect:		sFrag += "uniform sampler2DRect hplTex" + sUnit + ";\n"; sFragBody += "\tvColor *= texture2DRect(hplTex" + sUnit + ", " + sCoord + ".xy);\n"; break;
+			case eTextureType_CubeMap:	sFrag += "uniform samplerCube hplTex" + sUnit + ";\n"; sFragBody += "\tvColor *= textureCube(hplTex" + sUnit + ", " + sCoord + ".xyz);\n"; break;
+			case eTextureType_3D:		sFrag += "uniform sampler3D hplTex" + sUnit + ";\n"; sFragBody += "\tvColor *= texture3D(hplTex" + sUnit + ", " + sCoord + ".xyz);\n"; break;
+			default: break;
+			}
+		}
+		sVtx += "}\n";
+		sFrag += sFragBody + "\tgl_FragColor = vColor;\n}\n";
+
+		tString sName = "VulkanFixedFunction" + cString::ToString((int)lKey);
+		cVulkanShader *pVtx = hplNew(cVulkanShader, (sName + "_vtx", eGpuShaderType_Vertex, this));
+		cVulkanShader *pFrag = hplNew(cVulkanShader, (sName + "_frag", eGpuShaderType_Fragment, this));
+		mvFixedFunctionShaders.push_back(pVtx);
+		mvFixedFunctionShaders.push_back(pFrag);
+
+		cVulkanProgram *pProgram = hplNew(cVulkanProgram, (sName, this));
+		m_mapFixedFunctionPrograms[lKey] = pProgram;
+
+		if(pVtx->CreateFromString(sVtx.c_str())==false || pFrag->CreateFromString(sFrag.c_str())==false)
+		{
+			Error("Could not create the Vulkan fixed function program %d\n", lKey);
+			return pProgram;
+		}
+
+		pProgram->SetShader(eGpuShaderType_Vertex, pVtx);
+		pProgram->SetShader(eGpuShaderType_Fragment, pFrag);
+		if(pProgram->Link()==false)
+		{
+			Error("Could not link the Vulkan fixed function program %d\n", lKey);
+			return pProgram;
+		}
+
+		cVulkanProgram *pPrevProgram = mpCurrentProgram;
+		for(int i=0; i<5; ++i)
+		{
+			if((lKey >> (i*3)) & 7) pProgram->SetSamplerToUnit("hplTex" + cString::ToString(i), i);
+		}
+		mpCurrentProgram = pPrevProgram;
+
+		return pProgram;
+	}
+
+	//-----------------------------------------------------------------------
+
+	VkPipeline cLowLevelGraphicsVulkan::GetPipeline(const cVulkanPipelineKey& aKey, cVulkanProgram *apProgram)
+	{
+		std::map<cVulkanPipelineKey, VkPipeline>::iterator it = m_mapPipelines.find(aKey);
+		if(it != m_mapPipelines.end()) return it->second;
+
+		////////////////////////////////
+		// Shaders
+		VkPipelineShaderStageCreateInfo vStages[2];
+		int lStageNum = 0;
+		for(int i=0; i<2; ++i)
+		{
+			VkShaderModule module = apProgram->GetModule((eGpuShaderType)i);
+			if(module == VK_NULL_HANDLE) continue;
+			VkPipelineShaderStageCreateInfo stage = {};
+			stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+			stage.stage = i == eGpuShaderType_Vertex ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
+			stage.module = module;
+			stage.pName = "main";
+			vStages[lStageNum++] = stage;
+		}
+
+		////////////////////////////////
+		// Vertex input, one binding per attribute
+		VkVertexInputBindingDescription vBindings[kVulkanAttrib_Count];
+		VkVertexInputAttributeDescription vAttributes[kVulkanAttrib_Count];
+		int lAttribNum = 0;
+		for(int i=0; i<kVulkanAttrib_Count; ++i)
+		{
+			if(aKey.mlVertexFormat[i] == VK_FORMAT_UNDEFINED) continue;
+			vBindings[lAttribNum].binding = i;
+			vBindings[lAttribNum].stride = aKey.mlVertexStride[i];
+			vBindings[lAttribNum].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+			vAttributes[lAttribNum].location = i;
+			vAttributes[lAttribNum].binding = i;
+			vAttributes[lAttribNum].format = (VkFormat)aKey.mlVertexFormat[i];
+			vAttributes[lAttribNum].offset = 0;
+			++lAttribNum;
+		}
+
+		VkPipelineVertexInputStateCreateInfo vertexInput = {};
+		vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+		vertexInput.vertexBindingDescriptionCount = lAttribNum;
+		vertexInput.pVertexBindingDescriptions = vBindings;
+		vertexInput.vertexAttributeDescriptionCount = lAttribNum;
+		vertexInput.pVertexAttributeDescriptions = vAttributes;
+
+		VkPipelineInputAssemblyStateCreateInfo inputAssembly = {};
+		inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+		inputAssembly.topology = (VkPrimitiveTopology)aKey.mlTopology;
+
+		VkPipelineViewportStateCreateInfo viewport = {};
+		viewport.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+		viewport.viewportCount = 1;
+		viewport.scissorCount = 1;
+
+		VkPipelineRasterizationStateCreateInfo raster = {};
+		raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+		raster.polygonMode = VK_POLYGON_MODE_FILL;
+		raster.lineWidth = 1.0f;
+
+		VkPipelineMultisampleStateCreateInfo multisample = {};
+		multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+		multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+		VkPipelineDepthStencilStateCreateInfo depthStencil = {};
+		depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+
+		VkPipelineColorBlendAttachmentState vBlend[kMaxDrawColorBuffers];
+		for(int i=0; i<aKey.mlColorFormatNum; ++i)
+		{
+			VkPipelineColorBlendAttachmentState blend = {};
+			blend.blendEnable = aKey.mlBlendActive ? VK_TRUE : VK_FALSE;
+			blend.srcColorBlendFactor = (VkBlendFactor)aKey.mlBlendFunc[0];
+			blend.dstColorBlendFactor = (VkBlendFactor)aKey.mlBlendFunc[1];
+			blend.colorBlendOp = VK_BLEND_OP_ADD;
+			blend.srcAlphaBlendFactor = (VkBlendFactor)aKey.mlBlendFunc[2];
+			blend.dstAlphaBlendFactor = (VkBlendFactor)aKey.mlBlendFunc[3];
+			blend.alphaBlendOp = VK_BLEND_OP_ADD;
+			blend.colorWriteMask = aKey.mlColorWriteMask;
+			vBlend[i] = blend;
+		}
+		VkPipelineColorBlendStateCreateInfo colorBlend = {};
+		colorBlend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+		colorBlend.attachmentCount = aKey.mlColorFormatNum;
+		colorBlend.pAttachments = vBlend;
+
+		VkDynamicState vDynamic[] = {
+			VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+			VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE,
+			VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+			VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP,
+			VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+			VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE };
+		VkPipelineDynamicStateCreateInfo dynamic = {};
+		dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+		dynamic.dynamicStateCount = sizeof(vDynamic)/sizeof(vDynamic[0]);
+		dynamic.pDynamicStates = vDynamic;
+
+		VkFormat vColorFormats[kMaxDrawColorBuffers];
+		for(int i=0; i<aKey.mlColorFormatNum; ++i) vColorFormats[i] = (VkFormat)aKey.mlColorFormat[i];
+		VkPipelineRenderingCreateInfo rendering = {};
+		rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+		rendering.colorAttachmentCount = aKey.mlColorFormatNum;
+		rendering.pColorAttachmentFormats = vColorFormats;
+		rendering.depthAttachmentFormat = (VkFormat)aKey.mlDepthFormat;
+		rendering.stencilAttachmentFormat = (VkFormat)aKey.mlStencilFormat;
+
+		VkGraphicsPipelineCreateInfo pipelineInfo = {};
+		pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+		pipelineInfo.pNext = &rendering;
+		pipelineInfo.stageCount = lStageNum;
+		pipelineInfo.pStages = vStages;
+		pipelineInfo.pVertexInputState = &vertexInput;
+		pipelineInfo.pInputAssemblyState = &inputAssembly;
+		pipelineInfo.pViewportState = &viewport;
+		pipelineInfo.pRasterizationState = &raster;
+		pipelineInfo.pMultisampleState = &multisample;
+		pipelineInfo.pDepthStencilState = &depthStencil;
+		pipelineInfo.pColorBlendState = &colorBlend;
+		pipelineInfo.pDynamicState = &dynamic;
+		pipelineInfo.layout = mPipelineLayout;
+
+		VkPipeline pipeline = VK_NULL_HANDLE;
+		VkResult result = vkCreateGraphicsPipelines(mDevice.GetDevice(), mPipelineCache, 1, &pipelineInfo, NULL, &pipeline);
+		if(result != VK_SUCCESS)
+		{
+			Error("Could not create Vulkan pipeline for program '%s' (error %d)\n", apProgram->GetName().c_str(), result);
+			pipeline = VK_NULL_HANDLE;
+		}
+		m_mapPipelines[aKey] = pipeline;
+		return pipeline;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::SetDynamicState(VkCommandBuffer aCmd)
+	{
+		cVector2l vRenderSize = GetRenderTargetSize();
+
+		//Viewport, same numbers as glViewport (memory rows are the same as in OpenGL)
+		VkViewport viewport;
+		viewport.x = (float)mvFrameBufferPos.x;
+		viewport.y = (float)((mvFrameBufferTotalSize.y - mvFrameBufferSize.y) - mvFrameBufferPos.y);
+		viewport.width = (float)mvFrameBufferSize.x;
+		viewport.height = (float)mvFrameBufferSize.y;
+		viewport.minDepth = 0.0f;
+		viewport.maxDepth = 1.0f;
+		vkCmdSetViewport(aCmd, 0, 1, &viewport);
+
+		int lX0 = 0, lY0 = 0, lX1 = vRenderSize.x, lY1 = vRenderSize.y;
+		if(mbScissorActive)
+		{
+			lX0 = cMath::Max(lX0, mvScissorPos.x);
+			lY0 = cMath::Max(lY0, mvScissorPos.y);
+			lX1 = cMath::Min(lX1, mvScissorPos.x + mvScissorSize.x);
+			lY1 = cMath::Min(lY1, mvScissorPos.y + mvScissorSize.y);
+			if(lX1 < lX0) lX1 = lX0;
+			if(lY1 < lY0) lY1 = lY0;
+		}
+		VkRect2D scissor;
+		scissor.offset.x = lX0;
+		scissor.offset.y = lY0;
+		scissor.extent.width = lX1 - lX0;
+		scissor.extent.height = lY1 - lY0;
+		vkCmdSetScissor(aCmd, 0, 1, &scissor);
+
+		//The frame buffer rows are flipped compared to OpenGL window coordinates, so the winding is too
+		vkCmdSetCullMode(aCmd, mbCullActive ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE);
+		vkCmdSetFrontFace(aCmd, mCullMode == eCullMode_Clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+
+		vkCmdSetDepthTestEnable(aCmd, mbDepthTestActive ? VK_TRUE : VK_FALSE);
+		vkCmdSetDepthWriteEnable(aCmd, mbDepthWrite ? VK_TRUE : VK_FALSE);
+		vkCmdSetDepthCompareOp(aCmd, GetVulkanCompareOp(mDepthTestFunc));
+
+		vkCmdSetStencilTestEnable(aCmd, mbStencilActive ? VK_TRUE : VK_FALSE);
+		vkCmdSetStencilOp(aCmd, VK_STENCIL_FACE_FRONT_BIT, GetVulkanStencilOp(mvStencilFailOp[0]), GetVulkanStencilOp(mvStencilZPassOp[0]),
+							GetVulkanStencilOp(mvStencilZFailOp[0]), GetVulkanCompareOp(mvStencilFunc[0]));
+		vkCmdSetStencilOp(aCmd, VK_STENCIL_FACE_BACK_BIT, GetVulkanStencilOp(mvStencilFailOp[1]), GetVulkanStencilOp(mvStencilZPassOp[1]),
+							GetVulkanStencilOp(mvStencilZFailOp[1]), GetVulkanCompareOp(mvStencilFunc[1]));
+		vkCmdSetStencilCompareMask(aCmd, VK_STENCIL_FACE_FRONT_AND_BACK, mlStencilMask);
+		vkCmdSetStencilWriteMask(aCmd, VK_STENCIL_FACE_FRONT_AND_BACK, mlStencilWriteMask);
+		vkCmdSetStencilReference(aCmd, VK_STENCIL_FACE_FRONT_AND_BACK, (unsigned int)mlStencilRef);
+
+		vkCmdSetDepthBiasEnable(aCmd, mbPolygonOffsetActive ? VK_TRUE : VK_FALSE);
+		vkCmdSetDepthBias(aCmd, mfPolygonOffsetBias, 0.0f, mfPolygonOffsetSlope);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::WriteBuiltins(cVulkanProgram *apProgram, eGpuShaderType aStage, unsigned char *apData)
+	{
+		const cVulkanShaderTranslation *pTrans = apProgram->GetTranslation(aStage);
+		if(pTrans == NULL) return;
+
+		const cMatrixf& mtxModelView = mvMatrixStack[eMatrix_ModelView].back();
+		const cMatrixf& mtxProj = mvMatrixStack[eMatrix_Projection].back();
+
+		int lOffset = pTrans->GetBuiltinOffset(eVulkanBuiltin_ModelViewMatrix);
+		if(lOffset >= 0) memcpy(apData + lOffset, mtxModelView.v, 64);
+
+		lOffset = pTrans->GetBuiltinOffset(eVulkanBuiltin_ProjectionMatrix);
+		if(lOffset >= 0) memcpy(apData + lOffset, mtxProj.v, 64);
+
+		lOffset = pTrans->GetBuiltinOffset(eVulkanBuiltin_ModelViewProjectionMatrix);
+		if(lOffset >= 0)
+		{
+			cMatrixf mtxMVP = cMath::MatrixMul(mtxProj, mtxModelView);
+			memcpy(apData + lOffset, mtxMVP.v, 64);
+		}
+
+		lOffset = pTrans->GetBuiltinOffset(eVulkanBuiltin_NormalMatrix);
+		if(lOffset >= 0)
+		{
+			//transpose(inverse(mat3(modelview))), rows padded to vec4
+			cMatrixf mtxInv = cMath::MatrixInverse(mtxModelView);
+			float *pRows = (float*)(apData + lOffset);
+			for(int r=0; r<3; ++r)
+			{
+				for(int c=0; c<3; ++c) pRows[r*4 + c] = mtxInv.m[c][r];
+				pRows[r*4 + 3] = 0;
+			}
+		}
+
+		lOffset = pTrans->GetBuiltinOffset(eVulkanBuiltin_TextureMatrix);
+		if(lOffset >= 0) memcpy(apData + lOffset, mvMatrixStack[eMatrix_Texture].back().v, 64);
+
+		lOffset = pTrans->GetBuiltinOffset(eVulkanBuiltin_ClipPlanes);
+		if(lOffset >= 0)
+		{
+			float *pPlanes = (float*)(apData + lOffset);
+			for(int i=0; i<4; ++i)
+			{
+				pPlanes[i*4+0] = mvClipPlanesEye[i].a;
+				pPlanes[i*4+1] = mvClipPlanesEye[i].b;
+				pPlanes[i*4+2] = mvClipPlanesEye[i].c;
+				pPlanes[i*4+3] = mvClipPlanesEye[i].d;
+			}
+		}
+
+		lOffset = pTrans->GetBuiltinOffset(eVulkanBuiltin_ClipEnable);
+		if(lOffset >= 0)
+		{
+			float *pEnable = (float*)(apData + lOffset);
+			for(int i=0; i<4; ++i) pEnable[i] = mvClipPlaneActive[i] ? 1.0f : 0.0f;
+		}
+
+		lOffset = pTrans->GetBuiltinOffset(eVulkanBuiltin_AlphaTest);
+		if(lOffset >= 0)
+		{
+			float *pAlpha = (float*)(apData + lOffset);
+			pAlpha[0] = mbAlphaTestActive ? 1.0f : 0.0f;
+			pAlpha[1] = (float)mAlphaTestFunc;
+			pAlpha[2] = mfAlphaTestFuncRef;
+			pAlpha[3] = 0;
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::PushDescriptors(VkCommandBuffer aCmd, cVulkanProgram *apProgram, const cVulkanRingAlloc* apUniforms, const int *apUniformSizes)
+	{
+		VkWriteDescriptorSet vWrites[2 + kVulkanMaxFragmentSamplers + kVulkanMaxVertexSamplers];
+		VkDescriptorBufferInfo vBufferInfos[2];
+		VkDescriptorImageInfo vImageInfos[kVulkanMaxFragmentSamplers + kVulkanMaxVertexSamplers];
+		int lWriteNum = 0;
+		int lImageNum = 0;
+
+		for(int stage=0; stage<2; ++stage)
+		{
+			const cVulkanShaderTranslation *pTrans = apProgram->GetTranslation((eGpuShaderType)stage);
+			if(pTrans == NULL) continue;
+
+			////////////////////////////
+			// Uniform block
+			if(apUniformSizes[stage] > 0)
+			{
+				vBufferInfos[stage].buffer = apUniforms[stage].mBuffer;
+				vBufferInfos[stage].offset = apUniforms[stage].mlOffset;
+				vBufferInfos[stage].range = apUniformSizes[stage];
+
+				VkWriteDescriptorSet write = {};
+				write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+				write.dstBinding = stage == eGpuShaderType_Vertex ? kVulkanBinding_VertexUniforms : kVulkanBinding_FragmentUniforms;
+				write.descriptorCount = 1;
+				write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+				write.pBufferInfo = &vBufferInfos[stage];
+				vWrites[lWriteNum++] = write;
+			}
+
+			////////////////////////////
+			// Samplers, each takes the texture from its unit
+			const std::vector<int>& vUnits = apProgram->GetSamplerUnits((eGpuShaderType)stage);
+			for(size_t i=0; i<pTrans->mvSamplers.size(); ++i)
+			{
+				if(lImageNum >= kVulkanMaxFragmentSamplers + kVulkanMaxVertexSamplers) break;
+				const cVulkanSamplerVar& var = pTrans->mvSamplers[i];
+
+				int lUnit = i < vUnits.size() ? vUnits[i] : 0;
+				cVulkanTexture *pTex = NULL;
+				if(lUnit >= 0 && lUnit < kMaxTextureUnits) pTex = static_cast<cVulkanTexture*>(mvCurrentTexture[lUnit]);
+
+				cVulkanImage *pImage = pTex ? pTex->GetCurrentImage() : NULL;
+				if(pImage == NULL || SamplerTypeFits(var.mType, pTex->GetSamplerType())==false ||
+					(IsShadowSampler(var.mType) && pTex->IsDepth()==false))
+				{
+					pTex = mvDummyTexture[var.mType];
+					pImage = pTex->GetCurrentImage();
+				}
+
+				cVulkanSamplerKey key;
+				pTex->GetSamplerKey(&key);
+				if(IsShadowSampler(var.mType))
+				{
+					if(key.mlCompare == 0){ key.mlCompare = 1; key.mlCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;}
+				}
+				else
+				{
+					key.mlCompare = 0;
+					key.mlCompareOp = 0;
+				}
+
+				VkDescriptorImageInfo& imageInfo = vImageInfos[lImageNum++];
+				imageInfo.sampler = GetSampler(key);
+				imageInfo.imageView = pImage->mView;
+				imageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+				VkWriteDescriptorSet write = {};
+				write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+				write.dstBinding = var.mlTempBinding;
+				write.descriptorCount = 1;
+				write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+				write.pImageInfo = &imageInfo;
+				vWrites[lWriteNum++] = write;
+			}
+		}
+
+		if(lWriteNum > 0)
+			mDevice.GetCmdPushDescriptorSet()(aCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipelineLayout, 0, lWriteNum, vWrites);
+	}
+
+	//-----------------------------------------------------------------------
+
+	VkSampler cLowLevelGraphicsVulkan::GetSampler(const cVulkanSamplerKey& aKey)
+	{
+		std::map<cVulkanSamplerKey, VkSampler>::iterator it = m_mapSamplers.find(aKey);
+		if(it != m_mapSamplers.end()) return it->second;
+
+		VkSamplerCreateInfo info = {};
+		info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+		info.magFilter = (VkFilter)aKey.mlMagFilter;
+		info.minFilter = (VkFilter)aKey.mlMinFilter;
+		info.mipmapMode = (VkSamplerMipmapMode)aKey.mlMipMode;
+		info.addressModeU = (VkSamplerAddressMode)aKey.mlWrap[0];
+		info.addressModeV = (VkSamplerAddressMode)aKey.mlWrap[1];
+		info.addressModeW = (VkSamplerAddressMode)aKey.mlWrap[2];
+		info.anisotropyEnable = aKey.mfAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
+		info.maxAnisotropy = aKey.mfAnisotropy > 1.0f ? aKey.mfAnisotropy : 1.0f;
+		info.compareEnable = aKey.mlCompare ? VK_TRUE : VK_FALSE;
+		info.compareOp = (VkCompareOp)aKey.mlCompareOp;
+		info.minLod = 0;
+		info.maxLod = aKey.mlHasMips ? VK_LOD_CLAMP_NONE : 0.0f;
+		info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+		info.unnormalizedCoordinates = aKey.mlUnnormalized ? VK_TRUE : VK_FALSE;
+		if(aKey.mlUnnormalized)
+		{
+			info.minFilter = info.magFilter;
+			info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+			info.anisotropyEnable = VK_FALSE;
+			info.compareEnable = VK_FALSE;
+			info.maxLod = 0;
+		}
+
+		VkSampler sampler = VK_NULL_HANDLE;
+		if(vkCreateSampler(mDevice.GetDevice(), &info, NULL, &sampler) != VK_SUCCESS)
+		{
+			Error("Could not create Vulkan sampler\n");
+		}
+		m_mapSamplers[aKey] = sampler;
+		return sampler;
+	}
+
+	//-----------------------------------------------------------------------
+
+	VkFormat cLowLevelGraphicsVulkan::GetDepthFormat(int alBits)
+	{
+		return alBits <= 16 ? VK_FORMAT_D16_UNORM : VK_FORMAT_D32_SFLOAT;
+	}
+
+	//-----------------------------------------------------------------------
+
+	cVulkanRingAlloc cLowLevelGraphicsVulkan::GetDefaultAttributes()
+	{
+		//The current values in OpenGL: position (0,0,0,1), normal (0,0,1), current color, tex coords
+		cVulkanRingAlloc alloc = AllocRing(kVulkanAttrib_Count*16, 16);
+		float *pData = (float*)alloc.mpData;
+		float vDefaults[kVulkanAttrib_Count][4] = {
+			{0,0,0,1}, {0,0,1,0}, {mCurrentColor.r, mCurrentColor.g, mCurrentColor.b, mCurrentColor.a}, {0,0,0,1},
+			{0,0,0,1}, {0,0,0,1}, {0,0,0,1}, {0,0,0,1}, {0,0,0,1} };
+		for(int i=0; i<5; ++i)
+		{
+			vDefaults[kVulkanAttrib_Texture0+i][0] = mvImmediateTexCoord[i].x;
+			vDefaults[kVulkanAttrib_Texture0+i][1] = mvImmediateTexCoord[i].y;
+			vDefaults[kVulkanAttrib_Texture0+i][2] = mvImmediateTexCoord[i].z;
+		}
+		memcpy(pData, vDefaults, sizeof(vDefaults));
+		return alloc;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::Draw(	const cVulkanVertexInput& aInput, eVertexBufferDrawType aDrawType,
+										VkBuffer aIndexBuffer, VkDeviceSize alIndexOffset, unsigned int alCount)
+	{
+		if(alCount == 0) return;
+		VkCommandBuffer cmd = GetCommandBuffer();
+
+		cVulkanProgram *pProgram = mpCurrentProgram ? mpCurrentProgram : GetFixedFunctionProgram();
+		if(pProgram == NULL || pProgram->IsLinked()==false || pProgram->GetModule(eGpuShaderType_Vertex)==VK_NULL_HANDLE) return;
+
+		BeginRenderingIfNeeded();
+
+		////////////////////////////////
+		// Vertex input, missing attributes get the current values
+		unsigned int lMask = pProgram->GetAttributeMask();
+		cVulkanVertexInput input;
+		cVulkanRingAlloc defaults;
+		bool bHasDefaults = false;
+		cVulkanPipelineKey key;
+		for(int i=0; i<kVulkanAttrib_Count; ++i)
+		{
+			if((lMask & (1<<i))==0) continue;
+			if(aInput.mvBuffer[i] != VK_NULL_HANDLE && aInput.mvFormat[i] != VK_FORMAT_UNDEFINED)
+			{
+				input.Set(i, aInput.mvBuffer[i], aInput.mvOffset[i], aInput.mvStride[i], aInput.mvFormat[i]);
+			}
+			else
+			{
+				if(bHasDefaults==false){ defaults = GetDefaultAttributes(); bHasDefaults = true;}
+				input.Set(i, defaults.mBuffer, defaults.mlOffset + i*16, 0, VK_FORMAT_R32G32B32A32_SFLOAT);
+			}
+			key.mlVertexStride[i] = input.mvStride[i];
+			key.mlVertexFormat[i] = input.mvFormat[i];
+		}
+
+		////////////////////////////////
+		// Pipeline
+		key.mlProgramId = pProgram->GetId();
+		key.mlTopology = GetVulkanTopology(aDrawType);
+		key.mlBlendActive = mbBlendActive ? 1 : 0;
+		if(mbBlendActive)
+		{
+			for(int i=0; i<4; ++i) key.mlBlendFunc[i] = GetVulkanBlendFactor(mvBlendFunc[i]);
+		}
+		key.mlColorWriteMask =	(mvColorWrite[0] ? VK_COLOR_COMPONENT_R_BIT : 0) | (mvColorWrite[1] ? VK_COLOR_COMPONENT_G_BIT : 0) |
+								(mvColorWrite[2] ? VK_COLOR_COMPONENT_B_BIT : 0) | (mvColorWrite[3] ? VK_COLOR_COMPONENT_A_BIT : 0);
+		GetRenderTargetFormats(&key);
+
+		VkPipeline pipeline = GetPipeline(key, pProgram);
+		if(pipeline == VK_NULL_HANDLE) return;
+
+		////////////////////////////////
+		// Uniforms, the program's values with the built-ins of now
+		cVulkanRingAlloc vUniforms[2];
+		int vUniformSizes[2] = { 0, 0 };
+		for(int stage=0; stage<2; ++stage)
+		{
+			std::vector<unsigned char>& vData = pProgram->GetUniformData((eGpuShaderType)stage);
+			if(vData.empty()) continue;
+			vUniformSizes[stage] = (int)vData.size();
+			vUniforms[stage] = AllocRing(vData.size(), mlUniformAlign);
+			memcpy(vUniforms[stage].mpData, &vData[0], vData.size());
+			WriteBuiltins(pProgram, (eGpuShaderType)stage, (unsigned char*)vUniforms[stage].mpData);
+		}
+
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+		SetDynamicState(cmd);
+		PushDescriptors(cmd, pProgram, vUniforms, vUniformSizes);
+
+		for(int i=0; i<kVulkanAttrib_Count; ++i)
+		{
+			if(input.mvFormat[i] == VK_FORMAT_UNDEFINED) continue;
+			vkCmdBindVertexBuffers(cmd, i, 1, &input.mvBuffer[i], &input.mvOffset[i]);
+		}
+
+		if(aIndexBuffer)
+		{
+			vkCmdBindIndexBuffer(cmd, aIndexBuffer, alIndexOffset, VK_INDEX_TYPE_UINT32);
+			vkCmdDrawIndexed(cmd, alCount, 1, 0, 0, 0);
+		}
+		else
+		{
+			vkCmdDraw(cmd, alCount, 1, 0, 0);
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// IMMEDIATE MODE
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::ImmediateBegin()
+	{
+		mvImmediateVertices.clear();
+	}
+
+	void cLowLevelGraphicsVulkan::ImmediateVertex(const cVector3f& avPos)
+	{
+		mvImmediateVertices.push_back(avPos.x);
+		mvImmediateVertices.push_back(avPos.y);
+		mvImmediateVertices.push_back(avPos.z);
+		mvImmediateVertices.push_back(mCurrentColor.r);
+		mvImmediateVertices.push_back(mCurrentColor.g);
+		mvImmediateVertices.push_back(mCurrentColor.b);
+		mvImmediateVertices.push_back(mCurrentColor.a);
+		for(int i=0; i<5; ++i)
+		{
+			mvImmediateVertices.push_back(mvImmediateTexCoord[i].x);
+			mvImmediateVertices.push_back(mvImmediateTexCoord[i].y);
+			mvImmediateVertices.push_back(mvImmediateTexCoord[i].z);
+		}
+	}
+
+	void cLowLevelGraphicsVulkan::ImmediateEnd(eVertexBufferDrawType aDrawType)
+	{
+		int lVertexNum = (int)mvImmediateVertices.size() / kImmediateStride;
+		if(lVertexNum == 0) return;
+
+		//Quads to triangles
+		std::vector<float> vTris;
+		const float *pVertices = &mvImmediateVertices[0];
+		if(aDrawType == eVertexBufferDrawType_Quad)
+		{
+			static const int vOrder[6] = { 0, 1, 2, 0, 2, 3 };
+			for(int q=0; q+3<lVertexNum; q+=4)
+			{
+				for(int i=0; i<6; ++i)
+				{
+					const float *pSrc = pVertices + (q + vOrder[i])*kImmediateStride;
+					vTris.insert(vTris.end(), pSrc, pSrc + kImmediateStride);
+				}
+			}
+			if(vTris.empty()) return;
+			pVertices = &vTris[0];
+			lVertexNum = (int)vTris.size() / kImmediateStride;
+			aDrawType = eVertexBufferDrawType_Tri;
+		}
+
+		size_t lBytes = (size_t)lVertexNum * kImmediateStride * sizeof(float);
+		cVulkanRingAlloc ring = AllocRing(lBytes, 16);
+		memcpy(ring.mpData, pVertices, lBytes);
+
+		unsigned int lStride = kImmediateStride * sizeof(float);
+		cVulkanVertexInput input;
+		input.Set(kVulkanAttrib_Position, ring.mBuffer, ring.mlOffset, lStride, VK_FORMAT_R32G32B32_SFLOAT);
+		input.Set(kVulkanAttrib_Color0, ring.mBuffer, ring.mlOffset + 12, lStride, VK_FORMAT_R32G32B32A32_SFLOAT);
+		for(int i=0; i<5; ++i)
+			input.Set(kVulkanAttrib_Texture0 + i, ring.mBuffer, ring.mlOffset + 28 + i*12, lStride, VK_FORMAT_R32G32B32_SFLOAT);
+
+		Draw(input, aDrawType, VK_NULL_HANDLE, 0, (unsigned int)lVertexNum);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::DrawTriangle(tVertexVec& avVtx)
+	{
+		ImmediateBegin();
+		for(int i=0; i<3; ++i)
+		{
+			mvImmediateTexCoord[0] = avVtx[i].tex;
+			mCurrentColor = avVtx[i].col;
+			ImmediateVertex(avVtx[i].pos);
+		}
+		ImmediateEnd(eVertexBufferDrawType_Tri);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::DrawQuad(const cVector3f &avPos,const cVector2f &avSize,const cColor& aColor)
+	{
+		DrawQuad(avPos, avSize, cVector2f(0,0), cVector2f(1,1), aColor);
+	}
+
+	void cLowLevelGraphicsVulkan::DrawQuad(	const cVector3f &avPos,const cVector2f &avSize,
+											const cVector2f &avMinTexCoord,const cVector2f &avMaxTexCoord,
+											const cColor& aColor)
+	{
+		mCurrentColor = aColor;
+		ImmediateBegin();
+		mvImmediateTexCoord[0] = cVector3f(avMinTexCoord.x, avMinTexCoord.y, 0); ImmediateVertex(cVector3f(avPos.x, avPos.y, avPos.z));
+		mvImmediateTexCoord[0] = cVector3f(avMaxTexCoord.x, avMinTexCoord.y, 0); ImmediateVertex(cVector3f(avPos.x+avSize.x, avPos.y, avPos.z));
+		mvImmediateTexCoord[0] = cVector3f(avMaxTexCoord.x, avMaxTexCoord.y, 0); ImmediateVertex(cVector3f(avPos.x+avSize.x, avPos.y+avSize.y, avPos.z));
+		mvImmediateTexCoord[0] = cVector3f(avMinTexCoord.x, avMaxTexCoord.y, 0); ImmediateVertex(cVector3f(avPos.x, avPos.y+avSize.y, avPos.z));
+		ImmediateEnd(eVertexBufferDrawType_Quad);
+	}
+
+	void cLowLevelGraphicsVulkan::DrawQuad(	const cVector3f &avPos,const cVector2f &avSize,
+											const cVector2f &avMinTexCoord0,const cVector2f &avMaxTexCoord0,
+											const cVector2f &avMinTexCoord1,const cVector2f &avMaxTexCoord1,
+											const cColor& aColor)
+	{
+		mCurrentColor = aColor;
+		ImmediateBegin();
+		mvImmediateTexCoord[0] = cVector3f(avMinTexCoord0.x, avMinTexCoord0.y, 0);
+		mvImmediateTexCoord[1] = cVector3f(avMinTexCoord1.x, avMinTexCoord1.y, 0);
+		ImmediateVertex(cVector3f(avPos.x, avPos.y, avPos.z));
+		mvImmediateTexCoord[0] = cVector3f(avMaxTexCoord0.x, avMinTexCoord0.y, 0);
+		mvImmediateTexCoord[1] = cVector3f(avMaxTexCoord1.x, avMinTexCoord1.y, 0);
+		ImmediateVertex(cVector3f(avPos.x+avSize.x, avPos.y, avPos.z));
+		mvImmediateTexCoord[0] = cVector3f(avMaxTexCoord0.x, avMaxTexCoord0.y, 0);
+		mvImmediateTexCoord[1] = cVector3f(avMaxTexCoord1.x, avMaxTexCoord1.y, 0);
+		ImmediateVertex(cVector3f(avPos.x+avSize.x, avPos.y+avSize.y, avPos.z));
+		mvImmediateTexCoord[0] = cVector3f(avMinTexCoord0.x, avMaxTexCoord0.y, 0);
+		mvImmediateTexCoord[1] = cVector3f(avMinTexCoord1.x, avMaxTexCoord1.y, 0);
+		ImmediateVertex(cVector3f(avPos.x, avPos.y+avSize.y, avPos.z));
+		ImmediateEnd(eVertexBufferDrawType_Quad);
+	}
+
+	void cLowLevelGraphicsVulkan::DrawQuad(const tVertexVec &avVtx)
+	{
+		ImmediateBegin();
+		for(int i=0; i<4; ++i)
+		{
+			mvImmediateTexCoord[0] = avVtx[i].tex;
+			mCurrentColor = avVtx[i].col;
+			ImmediateVertex(avVtx[i].pos);
+		}
+		ImmediateEnd(eVertexBufferDrawType_Quad);
+	}
+
+	void cLowLevelGraphicsVulkan::DrawQuadMultiTex(const tVertexVec &avVtx,const tVector3fVec &avExtraUvs)
+	{
+		int lExtraUnits = (int)avExtraUvs.size()/4;
+		if(lExtraUnits > 4) lExtraUnits = 4;
+		ImmediateBegin();
+		for(int i=0; i<4; ++i)
+		{
+			mvImmediateTexCoord[0] = avVtx[i].tex;
+			for(int unit=0; unit<lExtraUnits; ++unit) mvImmediateTexCoord[unit+1] = avExtraUvs[unit*4 + i];
+			mCurrentColor = avVtx[i].col;
+			ImmediateVertex(avVtx[i].pos);
+		}
+		ImmediateEnd(eVertexBufferDrawType_Quad);
+	}
+
+	void cLowLevelGraphicsVulkan::DrawQuad(const tVertexVec &avVtx, const cColor aCol)
+	{
+		mCurrentColor = aCol;
+		ImmediateBegin();
+		for(int i=0; i<4; ++i)
+		{
+			mvImmediateTexCoord[0] = avVtx[i].tex;
+			ImmediateVertex(avVtx[i].pos);
+		}
+		ImmediateEnd(eVertexBufferDrawType_Quad);
+	}
+
+	void cLowLevelGraphicsVulkan::DrawQuad(const tVertexVec &avVtx,const float afZ)
+	{
+		ImmediateBegin();
+		for(int i=0; i<4; ++i)
+		{
+			mvImmediateTexCoord[0] = cVector3f(avVtx[i].tex.x, avVtx[i].tex.y, afZ);
+			mCurrentColor = avVtx[i].col;
+			ImmediateVertex(avVtx[i].pos);
+		}
+		ImmediateEnd(eVertexBufferDrawType_Quad);
+	}
+
+	void cLowLevelGraphicsVulkan::DrawQuad(const tVertexVec &avVtx,const float afZ,const cColor &aCol)
+	{
+		mCurrentColor = aCol;
+		ImmediateBegin();
+		for(int i=0; i<4; ++i)
+		{
+			mvImmediateTexCoord[0] = cVector3f(avVtx[i].tex.x, avVtx[i].tex.y, afZ);
+			ImmediateVertex(avVtx[i].pos);
+		}
+		ImmediateEnd(eVertexBufferDrawType_Quad);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::DrawLine(const cVector3f& avBegin, const cVector3f& avEnd, cColor aCol)
+	{
+		mCurrentColor = aCol;
+		ImmediateBegin();
+		ImmediateVertex(avBegin);
+		ImmediateVertex(avEnd);
+		ImmediateEnd(eVertexBufferDrawType_Line);
+	}
+
+	void cLowLevelGraphicsVulkan::DrawLine(const cVector3f& avBegin, const cColor& aBeginCol, const cVector3f& avEnd, const cColor& aEndCol)
+	{
+		ImmediateBegin();
+		mCurrentColor = aBeginCol;
+		ImmediateVertex(avBegin);
+		mCurrentColor = aEndCol;
+		ImmediateVertex(avEnd);
+		ImmediateEnd(eVertexBufferDrawType_Line);
+	}
+
+	void cLowLevelGraphicsVulkan::DrawBoxMinMax(const cVector3f& avMin, const cVector3f& avMax, cColor aCol)
+	{
+		mCurrentColor = aCol;
+		ImmediateBegin();
+		//Pos Z Quad
+		ImmediateVertex(cVector3f(avMax.x,avMax.y,avMax.z)); ImmediateVertex(cVector3f(avMin.x,avMax.y,avMax.z));
+		ImmediateVertex(cVector3f(avMax.x,avMax.y,avMax.z)); ImmediateVertex(cVector3f(avMax.x,avMin.y,avMax.z));
+		ImmediateVertex(cVector3f(avMin.x,avMax.y,avMax.z)); ImmediateVertex(cVector3f(avMin.x,avMin.y,avMax.z));
+		ImmediateVertex(cVector3f(avMin.x,avMin.y,avMax.z)); ImmediateVertex(cVector3f(avMax.x,avMin.y,avMax.z));
+		//Neg Z Quad
+		ImmediateVertex(cVector3f(avMax.x,avMax.y,avMin.z)); ImmediateVertex(cVector3f(avMin.x,avMax.y,avMin.z));
+		ImmediateVertex(cVector3f(avMax.x,avMax.y,avMin.z)); ImmediateVertex(cVector3f(avMax.x,avMin.y,avMin.z));
+		ImmediateVertex(cVector3f(avMin.x,avMax.y,avMin.z)); ImmediateVertex(cVector3f(avMin.x,avMin.y,avMin.z));
+		ImmediateVertex(cVector3f(avMin.x,avMin.y,avMin.z)); ImmediateVertex(cVector3f(avMax.x,avMin.y,avMin.z));
+		//Lines between
+		ImmediateVertex(cVector3f(avMax.x,avMax.y,avMax.z)); ImmediateVertex(cVector3f(avMax.x,avMax.y,avMin.z));
+		ImmediateVertex(cVector3f(avMin.x,avMax.y,avMax.z)); ImmediateVertex(cVector3f(avMin.x,avMax.y,avMin.z));
+		ImmediateVertex(cVector3f(avMin.x,avMin.y,avMax.z)); ImmediateVertex(cVector3f(avMin.x,avMin.y,avMin.z));
+		ImmediateVertex(cVector3f(avMax.x,avMin.y,avMax.z)); ImmediateVertex(cVector3f(avMax.x,avMin.y,avMin.z));
+		ImmediateEnd(eVertexBufferDrawType_Line);
+	}
+
+	//-----------------------------------------------------------------------
+
+	static void AddCircles(cLowLevelGraphicsVulkan *apGfx, const cVector3f& avPos, float afRadius, int alAxis, std::vector<cVector3f>& avOut)
+	{
+		int lSegments = 32;
+		float fAngleStep = k2Pif /(float)lSegments;
+		for(float a=0; a< k2Pif; a+= fAngleStep)
+		{
+			float a2 = a + fAngleStep;
+			if(alAxis==0)
+			{
+				avOut.push_back(cVector3f(avPos.x, avPos.y + sin(a)*afRadius, avPos.z + cos(a)*afRadius));
+				avOut.push_back(cVector3f(avPos.x, avPos.y + sin(a2)*afRadius, avPos.z + cos(a2)*afRadius));
+			}
+			else if(alAxis==1)
+			{
+				avOut.push_back(cVector3f(avPos.x + cos(a)*afRadius, avPos.y, avPos.z + sin(a)*afRadius));
+				avOut.push_back(cVector3f(avPos.x + cos(a2)*afRadius, avPos.y, avPos.z + sin(a2)*afRadius));
+			}
+			else
+			{
+				avOut.push_back(cVector3f(avPos.x + cos(a)*afRadius, avPos.y + sin(a)*afRadius, avPos.z));
+				avOut.push_back(cVector3f(avPos.x + cos(a2)*afRadius, avPos.y + sin(a2)*afRadius, avPos.z));
+			}
+		}
+	}
+
+	void cLowLevelGraphicsVulkan::DrawSphere(const cVector3f& avPos, float afRadius, cColor aCol)
+	{
+		DrawSphere(avPos, afRadius, aCol, aCol, aCol);
+	}
+
+	void cLowLevelGraphicsVulkan::DrawSphere(const cVector3f& avPos, float afRadius, cColor aColX, cColor aColY, cColor aColZ)
+	{
+		cColor vCols[3] = { aColX, aColY, aColZ };
+		ImmediateBegin();
+		for(int axis=0; axis<3; ++axis)
+		{
+			std::vector<cVector3f> vPoints;
+			AddCircles(this, avPos, afRadius, axis, vPoints);
+			mCurrentColor = vCols[axis];
+			for(size_t i=0; i<vPoints.size(); ++i) ImmediateVertex(vPoints[i]);
+		}
+		ImmediateEnd(eVertexBufferDrawType_Line);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::DrawLineQuad(const cRect2f& aRect, float afZ, cColor aCol)
+	{
+		mCurrentColor = aCol;
+		ImmediateBegin();
+		ImmediateVertex(cVector3f(aRect.x,aRect.y,afZ));
+		ImmediateVertex(cVector3f(aRect.x+aRect.w,aRect.y,afZ));
+		ImmediateVertex(cVector3f(aRect.x+aRect.w,aRect.y+aRect.h,afZ));
+		ImmediateVertex(cVector3f(aRect.x,aRect.y+aRect.h,afZ));
+		ImmediateVertex(cVector3f(aRect.x,aRect.y,afZ));
+		ImmediateEnd(eVertexBufferDrawType_LineStrip);
+	}
+
+	void cLowLevelGraphicsVulkan::DrawLineQuad(const cVector3f &avPos,const cVector2f &avSize, cColor aCol)
+	{
+		mCurrentColor = aCol;
+		ImmediateBegin();
+		ImmediateVertex(cVector3f(avPos.x,avPos.y,avPos.z));
+		ImmediateVertex(cVector3f(avPos.x+avSize.x,avPos.y,avPos.z));
+		ImmediateVertex(cVector3f(avPos.x+avSize.x,avPos.y+avSize.y,avPos.z));
+		ImmediateVertex(cVector3f(avPos.x,avPos.y+avSize.y,avPos.z));
+		ImmediateVertex(cVector3f(avPos.x,avPos.y,avPos.z));
+		ImmediateEnd(eVertexBufferDrawType_LineStrip);
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// VERTEX BATCHING
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::AddVertexToBatch(const cVertex *apVtx)
+	{
+		if(mlVertexCount + mlBatchStride > mlBatchStride * mlBatchArraySize) return;
+		float *pV = &mpVertexArray[mlVertexCount];
+		pV[0] = apVtx->pos.x; pV[1] = apVtx->pos.y; pV[2] = apVtx->pos.z;
+		pV[3] = apVtx->col.r; pV[4] = apVtx->col.g; pV[5] = apVtx->col.b; pV[6] = apVtx->col.a;
+		pV[7] = apVtx->tex.x; pV[8] = apVtx->tex.y; pV[9] = apVtx->tex.z;
+		pV[10] = apVtx->norm.x; pV[11] = apVtx->norm.y; pV[12] = apVtx->norm.z;
+		mlVertexCount += mlBatchStride;
+	}
+
+	void cLowLevelGraphicsVulkan::AddVertexToBatch(const cVertex *apVtx, const cVector3f* avTransform)
+	{
+		if(mlVertexCount + mlBatchStride > mlBatchStride * mlBatchArraySize) return;
+		float *pV = &mpVertexArray[mlVertexCount];
+		pV[0] = apVtx->pos.x+avTransform->x; pV[1] = apVtx->pos.y+avTransform->y; pV[2] = apVtx->pos.z+avTransform->z;
+		pV[3] = apVtx->col.r; pV[4] = apVtx->col.g; pV[5] = apVtx->col.b; pV[6] = apVtx->col.a;
+		pV[7] = apVtx->tex.x; pV[8] = apVtx->tex.y; pV[9] = apVtx->tex.z;
+		pV[10] = apVtx->norm.x; pV[11] = apVtx->norm.y; pV[12] = apVtx->norm.z;
+		mlVertexCount += mlBatchStride;
+	}
+
+	void cLowLevelGraphicsVulkan::AddVertexToBatch(const cVertex *apVtx, const cMatrixf* aMtx)
+	{
+		//Not used, empty in the OpenGL backend too
+	}
+
+	void cLowLevelGraphicsVulkan::AddVertexToBatch_Size2D(const cVertex *apVtx, const cVector3f* avTransform,
+														const cColor* apCol,const float& mfW, const float& mfH)
+	{
+		if(mlVertexCount + mlBatchStride > mlBatchStride * mlBatchArraySize) return;
+		float *pV = &mpVertexArray[mlVertexCount];
+		pV[0] = avTransform->x + mfW; pV[1] = avTransform->y + mfH; pV[2] = avTransform->z;
+		pV[3] = apCol->r; pV[4] = apCol->g; pV[5] = apCol->b; pV[6] = apCol->a;
+		pV[7] = apVtx->tex.x; pV[8] = apVtx->tex.y; pV[9] = apVtx->tex.z;
+		mlVertexCount += mlBatchStride;
+	}
+
+	void cLowLevelGraphicsVulkan::AddVertexToBatch_Raw(const cVector3f& avPos, const cColor &aColor, const cVector3f& avTex)
+	{
+		if(mlVertexCount + mlBatchStride > mlBatchStride * mlBatchArraySize) return;
+		float *pV = &mpVertexArray[mlVertexCount];
+		pV[0] = avPos.x; pV[1] = avPos.y; pV[2] = avPos.z;
+		pV[3] = aColor.r; pV[4] = aColor.g; pV[5] = aColor.b; pV[6] = aColor.a;
+		pV[7] = avTex.x; pV[8] = avTex.y; pV[9] = avTex.z;
+		mlVertexCount += mlBatchStride;
+	}
+
+	void cLowLevelGraphicsVulkan::AddIndexToBatch(int alIndex)
+	{
+		if(mlIndexCount >= mlBatchArraySize) return;
+		mpIndexArray[mlIndexCount++] = alIndex;
+	}
+
+	void cLowLevelGraphicsVulkan::AddTexCoordToBatch(unsigned int alUnit,const cVector3f *apCoord)
+	{
+		//The OpenGL backend points units 0-2 at the vertex tex coords when flushing, so extra coords are never drawn
+	}
+
+	void cLowLevelGraphicsVulkan::SetBatchTextureUnitActive(unsigned int alUnit,bool abActive)
+	{
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::FlushBatch(eVertexBufferDrawType aDrawType, tVtxBatchFlag aTypeFlags, bool abAutoClear)
+	{
+		if(mlIndexCount > 0 && mlVertexCount > 0)
+		{
+			std::vector<unsigned int> vQuadIndices;
+			const unsigned int *pIndices = mpIndexArray;
+			unsigned int lIndexNum = mlIndexCount;
+			if(aDrawType == eVertexBufferDrawType_Quad)
+			{
+				for(unsigned int i=0; i+3<mlIndexCount; i+=4)
+				{
+					vQuadIndices.push_back(mpIndexArray[i]); vQuadIndices.push_back(mpIndexArray[i+1]); vQuadIndices.push_back(mpIndexArray[i+2]);
+					vQuadIndices.push_back(mpIndexArray[i]); vQuadIndices.push_back(mpIndexArray[i+2]); vQuadIndices.push_back(mpIndexArray[i+3]);
+				}
+				pIndices = vQuadIndices.empty() ? NULL : &vQuadIndices[0];
+				lIndexNum = (unsigned int)vQuadIndices.size();
+				aDrawType = eVertexBufferDrawType_Tri;
+			}
+
+			if(lIndexNum > 0)
+			{
+				cVulkanRingAlloc vertices = AllocRing(mlVertexCount*sizeof(float), 16);
+				memcpy(vertices.mpData, mpVertexArray, mlVertexCount*sizeof(float));
+				cVulkanRingAlloc indices = AllocRing(lIndexNum*sizeof(unsigned int), 4);
+				memcpy(indices.mpData, pIndices, lIndexNum*sizeof(unsigned int));
+
+				unsigned int lStride = mlBatchStride*sizeof(float);
+				cVulkanVertexInput input;
+				if(aTypeFlags & eVtxBatchFlag_Position)	input.Set(kVulkanAttrib_Position, vertices.mBuffer, vertices.mlOffset, lStride, VK_FORMAT_R32G32B32_SFLOAT);
+				if(aTypeFlags & eVtxBatchFlag_Color0)	input.Set(kVulkanAttrib_Color0, vertices.mBuffer, vertices.mlOffset + 12, lStride, VK_FORMAT_R32G32B32A32_SFLOAT);
+				if(aTypeFlags & eVtxBatchFlag_Normal)	input.Set(kVulkanAttrib_Normal, vertices.mBuffer, vertices.mlOffset + 40, lStride, VK_FORMAT_R32G32B32_SFLOAT);
+				if(aTypeFlags & eVtxBatchFlag_Texture0)	input.Set(kVulkanAttrib_Texture0, vertices.mBuffer, vertices.mlOffset + 28, lStride, VK_FORMAT_R32G32B32_SFLOAT);
+				if(aTypeFlags & eVtxBatchFlag_Texture1)	input.Set(kVulkanAttrib_Texture0+1, vertices.mBuffer, vertices.mlOffset + 28, lStride, VK_FORMAT_R32G32B32_SFLOAT);
+				if(aTypeFlags & eVtxBatchFlag_Texture2)	input.Set(kVulkanAttrib_Texture0+2, vertices.mBuffer, vertices.mlOffset + 28, lStride, VK_FORMAT_R32G32B32_SFLOAT);
+
+				Draw(input, aDrawType, indices.mBuffer, indices.mlOffset, lIndexNum);
+			}
+		}
+
+		if(abAutoClear)
+		{
+			mlIndexCount = 0;
+			mlVertexCount = 0;
+		}
+	}
+
+	void cLowLevelGraphicsVulkan::FlushTriBatch(tVtxBatchFlag aTypeFlags, bool abAutoClear)
+	{
+		FlushBatch(eVertexBufferDrawType_Tri, aTypeFlags, abAutoClear);
+	}
+
+	void cLowLevelGraphicsVulkan::FlushQuadBatch(tVtxBatchFlag aTypeFlags, bool abAutoClear)
+	{
+		FlushBatch(eVertexBufferDrawType_Quad, aTypeFlags, abAutoClear);
+	}
+
+	void cLowLevelGraphicsVulkan::ClearBatch()
+	{
+		mlIndexCount = 0;
+		mlVertexCount = 0;
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// OBJECT TRACKING
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::OnTextureDestroyed(cVulkanTexture *apTexture)
+	{
+		for(int i=0; i<kMaxTextureUnits; ++i)
+		{
+			if(mvCurrentTexture[i] == apTexture) mvCurrentTexture[i] = NULL;
+		}
+		for(size_t i=0; i<mvFrameBuffers.size(); ++i) mvFrameBuffers[i]->OnTextureDestroyed(apTexture);
+	}
+
+	void cLowLevelGraphicsVulkan::OnFrameBufferDestroyed(cVulkanFrameBuffer *apFrameBuffer)
+	{
+		if(mpFrameBuffer == apFrameBuffer)
+		{
+			EndRendering();
+			mpFrameBuffer = NULL;
+		}
+		for(size_t i=0; i<mvFrameBuffers.size(); ++i)
+		{
+			if(mvFrameBuffers[i] == apFrameBuffer)
+			{
+				mvFrameBuffers.erase(mvFrameBuffers.begin() + i);
+				break;
+			}
+		}
+	}
+
+	void cLowLevelGraphicsVulkan::OnProgramDestroyed(cVulkanProgram *apProgram)
+	{
+		if(mpCurrentProgram == apProgram) mpCurrentProgram = NULL;
+
+		//Its pipelines can not be used again
+		std::map<cVulkanPipelineKey, VkPipeline>::iterator it = m_mapPipelines.begin();
+		while(it != m_mapPipelines.end())
+		{
+			if(it->first.mlProgramId == apProgram->GetId())
+			{
+				if(it->second) mDevice.DeferDelete(eVulkanDeferredType_Pipeline, (unsigned long long)it->second);
+				m_mapPipelines.erase(it++);
+			}
+			else
+			{
+				++it;
+			}
+		}
+	}
+
+	void cLowLevelGraphicsVulkan::OnDepthStencilBufferDestroyed(cVulkanDepthStencilBuffer *apBuffer)
+	{
+		for(size_t i=0; i<mvFrameBuffers.size(); ++i) mvFrameBuffers[i]->OnDepthStencilBufferDestroyed(apBuffer);
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// OCCLUSION QUERIES
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	bool cLowLevelGraphicsVulkan::BeginQuery(int *apSlot, unsigned int *apFrameCount)
+	{
+		BeginRenderingIfNeeded();
+
+		if(mlActiveQuery >= 0)
+		{
+			vkCmdEndQuery(mCurrentCmd, mvQueryPool[mDevice.GetCurrentFrameIndex()], mlActiveQuery);
+			mlActiveQuery = -1;
+		}
+
+		if(mlQueryUsed >= mlQueryCount)
+		{
+			if(mbQueryPoolFullWarned==false)
+			{
+				Warning("Vulkan: more than %d occlusion queries in a frame, the rest count as visible\n", mlQueryCount);
+				mbQueryPoolFullWarned = true;
+			}
+			return false;
+		}
+
+		int lIdx = mDevice.GetCurrentFrameIndex();
+		*apSlot = mlQueryUsed++;
+		*apFrameCount = mvQueryPoolFrame[lIdx];
+
+		vkCmdBeginQuery(mCurrentCmd, mvQueryPool[lIdx], *apSlot,
+						mDevice.GetOcclusionQueryPreciseSupported() ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+		mlActiveQuery = *apSlot;
+		return true;
+	}
+
+	void cLowLevelGraphicsVulkan::EndQuery(int alSlot)
+	{
+		if(mlActiveQuery != alSlot || mbRenderingActive==false) return;
+		vkCmdEndQuery(mCurrentCmd, mvQueryPool[mDevice.GetCurrentFrameIndex()], alSlot);
+		mlActiveQuery = -1;
+	}
+
+	unsigned int cLowLevelGraphicsVulkan::GetQueryResult(int alSlot, unsigned int alFrameCount)
+	{
+		for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
+		{
+			if(mvQueryPoolFrame[i] != alFrameCount) continue;
+
+			unsigned int lResult = 0;
+			VkResult result = vkGetQueryPoolResults(mDevice.GetDevice(), mvQueryPool[i], alSlot, 1, sizeof(lResult), &lResult,
+													sizeof(lResult), VK_QUERY_RESULT_WAIT_BIT);
+			if(result != VK_SUCCESS) return 1;
+			return lResult;
+		}
+
+		//The pool was reused by a later frame, count as visible
+		return 1;
+	}
+
+	//-----------------------------------------------------------------------
+
+}

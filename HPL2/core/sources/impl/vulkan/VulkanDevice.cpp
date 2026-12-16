@@ -43,14 +43,16 @@ namespace hpl {
 		mAllocator = NULL;
 		mUploadCommandPool = VK_NULL_HANDLE;
 
-		memset(mvFrames, 0, sizeof(mvFrames));
+		ClearFrames();
 		mlFrameIndex = 0;
 		mlFrameCount = 0;
 		mbFrameStarted = false;
+		mlSubmitCount = 0;
 
 		mbValidation = false;
 		mlValidationErrors = 0;
 		mbAnisotropy = false;
+		mbOcclusionQueryPrecise = false;
 		mpCmdPushDescriptorSet = NULL;
 	}
 
@@ -192,12 +194,13 @@ namespace hpl {
 			for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
 			{
 				cVulkanFrame& frame = mvFrames[i];
+				RunDeletes(frame);
 				if(frame.mFence) vkDestroyFence(mDevice, frame.mFence, NULL);
 				if(frame.mImageAvailable) vkDestroySemaphore(mDevice, frame.mImageAvailable, NULL);
 				if(frame.mRenderFinished) vkDestroySemaphore(mDevice, frame.mRenderFinished, NULL);
 				if(frame.mCommandPool) vkDestroyCommandPool(mDevice, frame.mCommandPool, NULL);
 			}
-			memset(mvFrames, 0, sizeof(mvFrames));
+			ClearFrames();
 
 			if(mUploadCommandPool) vkDestroyCommandPool(mDevice, mUploadCommandPool, NULL);
 			mUploadCommandPool = VK_NULL_HANDLE;
@@ -233,6 +236,9 @@ namespace hpl {
 		//Wait until the GPU is done with the last use of this frame
 		vkWaitForFences(mDevice, 1, &frame.mFence, VK_TRUE, UINT64_MAX);
 		vkResetFences(mDevice, 1, &frame.mFence);
+
+		//Everything this frame used is done (and earlier frames, the queue finishes in order)
+		RunDeletes(frame);
 
 		vkResetCommandPool(mDevice, frame.mCommandPool, 0);
 
@@ -279,6 +285,7 @@ namespace hpl {
 
 		VkResult result = vkQueueSubmit2(mQueue, 1, &submitInfo, frame.mFence);
 		if(result != VK_SUCCESS) Error("Vulkan frame submit failed (error %d)\n", result);
+		++mlSubmitCount;
 
 		mbFrameStarted = false;
 		mlFrameIndex = (mlFrameIndex + 1) % kVulkanMaxFramesInFlight;
@@ -305,10 +312,69 @@ namespace hpl {
 
 		VkResult result = vkQueueSubmit2(mQueue, 1, &submitInfo, frame.mFence);
 		if(result != VK_SUCCESS) Error("Vulkan frame flush failed (error %d)\n", result);
+		++mlSubmitCount;
 
 		//BeginFrame waits for the fence, so the GPU is idle for this frame when it returns
 		mbFrameStarted = false;
 		return BeginFrame();
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanDevice::DeferDelete(eVulkanDeferredType aType, unsigned long long alHandle, void *apAllocation)
+	{
+		if(alHandle == 0) return;
+
+		cVulkanDeferredDelete del;
+		del.mType = aType;
+		del.mlHandle = alHandle;
+		del.mpAllocation = apAllocation;
+
+		//While recording, the current frame may use it. Outside a frame the last submitted one may, and its
+		//deletes run when its slot comes around again (after its fence).
+		int lSlot = mbFrameStarted ? mlFrameIndex : (mlFrameIndex + kVulkanMaxFramesInFlight - 1) % kVulkanMaxFramesInFlight;
+		mvFrames[lSlot].mvDeletes.push_back(del);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanDevice::RunDeletes(cVulkanFrame& aFrame)
+	{
+		for(size_t i=0; i<aFrame.mvDeletes.size(); ++i)
+		{
+			const cVulkanDeferredDelete& del = aFrame.mvDeletes[i];
+			switch(del.mType)
+			{
+			case eVulkanDeferredType_Buffer:
+				vmaDestroyBuffer(mAllocator, (VkBuffer)del.mlHandle, (VmaAllocation)del.mpAllocation); break;
+			case eVulkanDeferredType_Image:
+				vmaDestroyImage(mAllocator, (VkImage)del.mlHandle, (VmaAllocation)del.mpAllocation); break;
+			case eVulkanDeferredType_ImageView:
+				vkDestroyImageView(mDevice, (VkImageView)del.mlHandle, NULL); break;
+			case eVulkanDeferredType_Pipeline:
+				vkDestroyPipeline(mDevice, (VkPipeline)del.mlHandle, NULL); break;
+			case eVulkanDeferredType_ShaderModule:
+				vkDestroyShaderModule(mDevice, (VkShaderModule)del.mlHandle, NULL); break;
+			case eVulkanDeferredType_QueryPool:
+				vkDestroyQueryPool(mDevice, (VkQueryPool)del.mlHandle, NULL); break;
+			}
+		}
+		aFrame.mvDeletes.clear();
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanDevice::ClearFrames()
+	{
+		for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
+		{
+			mvFrames[i].mCommandPool = VK_NULL_HANDLE;
+			mvFrames[i].mCommandBuffer = VK_NULL_HANDLE;
+			mvFrames[i].mFence = VK_NULL_HANDLE;
+			mvFrames[i].mImageAvailable = VK_NULL_HANDLE;
+			mvFrames[i].mRenderFinished = VK_NULL_HANDLE;
+			mvFrames[i].mvDeletes.clear();
+		}
 	}
 
 	//-----------------------------------------------------------------------
@@ -506,6 +572,7 @@ namespace hpl {
 		features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
 		features13.dynamicRendering = VK_TRUE;
 		features13.synchronization2 = VK_TRUE;
+		features13.shaderDemoteToHelperInvocation = VK_TRUE;
 
 		VkPhysicalDeviceFeatures supported;
 		vkGetPhysicalDeviceFeatures(mPhysicalDevice, &supported);
@@ -519,6 +586,8 @@ namespace hpl {
 		features.features.samplerAnisotropy = supported.samplerAnisotropy;
 		features.features.fillModeNonSolid = supported.fillModeNonSolid;
 		features.features.depthBiasClamp = supported.depthBiasClamp;
+		features.features.occlusionQueryPrecise = supported.occlusionQueryPrecise;
+		mbOcclusionQueryPrecise = supported.occlusionQueryPrecise==VK_TRUE;
 
 		////////////////////////////
 		// Extensions, swap chain only when presenting to a window (it needs the instance surface extensions)

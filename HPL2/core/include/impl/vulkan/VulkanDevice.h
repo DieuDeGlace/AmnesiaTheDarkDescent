@@ -46,6 +46,26 @@ namespace hpl {
 
 	//-----------------------------------------
 
+	enum eVulkanDeferredType
+	{
+		eVulkanDeferredType_Buffer,
+		eVulkanDeferredType_Image,
+		eVulkanDeferredType_ImageView,
+		eVulkanDeferredType_Pipeline,
+		eVulkanDeferredType_ShaderModule,
+		eVulkanDeferredType_QueryPool,
+	};
+
+	class cVulkanDeferredDelete
+	{
+	public:
+		eVulkanDeferredType mType;
+		unsigned long long mlHandle;
+		void *mpAllocation;		//VmaAllocation for buffers and images
+	};
+
+	//-----------------------------------------
+
 	class cVulkanFrame
 	{
 	public:
@@ -54,6 +74,7 @@ namespace hpl {
 		VkFence mFence;					//Signaled when the GPU is done with this frame
 		VkSemaphore mImageAvailable;	//Swap chain image acquired
 		VkSemaphore mRenderFinished;	//Rendering done, ok to present
+		std::vector<cVulkanDeferredDelete> mvDeletes;	//Destroyed once the GPU is done with the frame
 	};
 
 	//-----------------------------------------
@@ -106,6 +127,7 @@ namespace hpl {
 		int GetValidationErrorCount(){ return mlValidationErrors;}
 
 		bool GetAnisotropySupported(){ return mbAnisotropy;}
+		bool GetOcclusionQueryPreciseSupported(){ return mbOcclusionQueryPrecise;}
 		PFN_vkCmdPushDescriptorSetKHR GetCmdPushDescriptorSet(){ return mpCmdPushDescriptorSet;}
 
 		/**
@@ -113,6 +135,16 @@ namespace hpl {
 		 * again in the same command buffer. Used when the CPU needs results mid frame (occlusion queries, readbacks).
 		 */
 		VkCommandBuffer FlushFrame();
+		bool IsFrameStarted(){ return mbFrameStarted;}
+		/**
+		 * Incremented each time commands are submitted (frame end or flush). Used to know if recorded work has reached the GPU.
+		 */
+		unsigned long long GetSubmitCount(){ return mlSubmitCount;}
+
+		/**
+		 * Destroys an object once the GPU can no longer be using it.
+		 */
+		void DeferDelete(eVulkanDeferredType aType, unsigned long long alHandle, void *apAllocation=NULL);
 
 		/**
 		 * Adds an image layout transition to the command buffer.
@@ -126,6 +158,8 @@ namespace hpl {
 		bool PickPhysicalDevice(VkSurfaceKHR aSurface);
 		bool CreateDevice(bool abPresent);
 		bool CreateFrames();
+		void RunDeletes(cVulkanFrame& aFrame);
+		void ClearFrames();
 
 		static VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT aSeverity,
 															VkDebugUtilsMessageTypeFlagsEXT aType,
@@ -147,11 +181,13 @@ namespace hpl {
 		int mlFrameIndex;
 		unsigned int mlFrameCount;
 		bool mbFrameStarted;
+		unsigned long long mlSubmitCount;
 
 		bool mbValidation;
 		int mlValidationErrors;
 
 		bool mbAnisotropy;
+		bool mbOcclusionQueryPrecise;
 		PFN_vkCmdPushDescriptorSetKHR mpCmdPushDescriptorSet;
 	};
 

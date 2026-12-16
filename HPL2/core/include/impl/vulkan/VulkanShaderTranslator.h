@@ -33,11 +33,13 @@ namespace hpl {
 	//Descriptor bindings used by all translated shaders (set 0, pushed per draw)
 	#define kVulkanBinding_VertexUniforms	0
 	#define kVulkanBinding_FragmentUniforms	1
-	#define kVulkanBinding_FirstTexture		2	//Texture unit N uses binding 2+N
-	#define kVulkanBinding_Count			(kVulkanBinding_FirstTexture + kMaxTextureUnits)
 
-	//Samplers are compiled with this binding + declaration index, and patched to the texture unit at link.
-	#define kVulkanBinding_TempSamplerStart	100
+	//Sampler N (in declaration order) of a stage uses this binding + N. The texture is taken from the
+	//unit the sampler is set to, when drawing, so units can change at any time like in OpenGL.
+	#define kVulkanBinding_FragmentSamplers	100
+	#define kVulkanBinding_VertexSamplers	116
+	#define kVulkanMaxFragmentSamplers		16
+	#define kVulkanMaxVertexSamplers		4
 
 	//Vertex attribute locations, these replace gl_Vertex, gl_Normal etc.
 	#define kVulkanAttrib_Position	0
