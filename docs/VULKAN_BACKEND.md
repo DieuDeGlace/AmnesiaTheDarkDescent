@@ -101,7 +101,8 @@ Needs the Vulkan SDK (1.3 or newer) and `vcpkg install vulkan-memory-allocator:x
 CMake finds the SDK through `VULKAN_SDK` or `C:/VulkanSDK/<version>`; without it the engine is
 built with OpenGL only (`HPL2_VULKAN` is turned off). When `HPL2_VULKAN` is on, the Windows
 build copies `shaderc_shared.dll` next to `Amnesia.exe`; `vulkan-1.dll` comes from the GPU
-driver (or the Vulkan SDK `Bin` folder on `PATH`).
+driver (or the Vulkan SDK `Bin` folder on `PATH`). Both are loaded when the Vulkan renderer
+starts, so the OpenGL renderer works without them.
 
 ```
 cmake --build build_win64 --config Release --target VulkanDeviceTest VulkanSwapChainTest VulkanRenderTest
@@ -115,13 +116,12 @@ check and exit with 0 when everything passed. Any validation error counts as a f
 - `VulkanSwapChainTest` - hidden window, swap chain, present, resize.
 - `VulkanShaderTranslatorTest <game folder> <output folder>` - translates and compiles every
   game shader variant (writes `results.csv`).
-- `VulkanRenderTest` - offscreen renderer: clear, fixed-function triangle, culling, texture
-  sampling, render-to-texture, occlusion queries, depth test, stencil test.
+- `VulkanRenderTest` - offscreen renderer: clear, scissor, culling, textures, mipmaps, frame buffers
+  and copies, depth, stencil, occlusion queries, vertex buffers, batches, a GLSL program with
+  uniforms, and many frames with flushes.
 
 Known notes:
-- Depth convention: the translator converts GL clip depth with `z = (z + w) * 0.5`. With the
-  ortho projection used by the engine, **larger eye-space z values map to smaller Vulkan depth
-  values** (i.e. they are closer in a depth test). Tests account for this.
+- The translator converts GL clip depth with `z = (z + w) * 0.5`, which keeps the OpenGL order.
 - The Vulkan device enables `shaderDemoteToHelperInvocation` (Vulkan 1.3 feature) because
   shaderc may emit that capability in translated shaders.
 

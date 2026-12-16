@@ -22,6 +22,7 @@
 #include "impl/vulkan/LowLevelGraphicsVulkan.h"
 
 #include "system/LowLevelSystem.h"
+#include "math/Math.h"
 
 #include <vma/vk_mem_alloc.h>
 
@@ -54,8 +55,6 @@ namespace hpl {
 		mpAlloc = NULL;
 		mView = VK_NULL_HANDLE;
 		mFormat = VK_FORMAT_UNDEFINED;
-		mbHasDepth = false;
-		mbHasStencil = false;
 
 		if(alDepthBits>0 && alStencilBits>0)
 		{
@@ -90,9 +89,6 @@ namespace hpl {
 		{
 			return;
 		}
-
-		mbHasDepth = alDepthBits > 0;
-		mbHasStencil = alStencilBits > 0;
 
 		cVulkanDevice *pDevice = mpGfx->GetDevice();
 
@@ -145,9 +141,7 @@ namespace hpl {
 		VkClearDepthStencilValue clear = { 1.0f, 0 };
 		VkImageSubresourceRange range = viewInfo.subresourceRange;
 		vkCmdClearDepthStencilImage(cmd, mImage, VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
-		cVulkanDevice::TransitionImage(cmd, mImage, aspect, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-										VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-										VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+		cVulkanDevice::AddFullBarrier(cmd);
 		pDevice->EndSingleTimeCommands(cmd);
 	}
 
@@ -180,6 +174,17 @@ namespace hpl {
 		if(mpTexture) return mpTexture->GetVulkanFormat();
 		if(mpBuffer) return mpBuffer->GetFormat();
 		return VK_FORMAT_UNDEFINED;
+	}
+
+	cVector2l cVulkanAttachment::GetSize()
+	{
+		if(mpTexture)
+		{
+			const cVector3l& vSize = mpTexture->GetSize();
+			return cVector2l(cMath::Max(vSize.x >> mlMipLevel, 1), cMath::Max(vSize.y >> mlMipLevel, 1));
+		}
+		if(mpBuffer) return mpBuffer->GetSize();
+		return 0;
 	}
 
 	//-----------------------------------------------------------------------
@@ -414,25 +419,16 @@ namespace hpl {
 		if(avSize.y < 0 || avX.y < avSize.y) avSize.y = avX.y;
 	}
 
-	static cVector2l GetAttachmentSize(cVulkanAttachment& aAttachment)
-	{
-		if(aAttachment.mpBuffer) return aAttachment.mpBuffer->GetSize();
-		cVector2l vSize(aAttachment.mpTexture->GetSize().x >> aAttachment.mlMipLevel, aAttachment.mpTexture->GetSize().y >> aAttachment.mlMipLevel);
-		if(vSize.x < 1) vSize.x = 1;
-		if(vSize.y < 1) vSize.y = 1;
-		return vSize;
-	}
-
 	cVector2l cVulkanFrameBuffer::GetAttachmentMinSize()
 	{
 		cVector2l vSize(-1,-1);
 		for(int i=0; i<mlDrawTargetNum; ++i)
 		{
 			int lIdx = mvDrawTargets[i];
-			if(lIdx >= 0 && lIdx < kMaxDrawColorBuffers && mvColor[lIdx].IsSet()) MinSize(vSize, GetAttachmentSize(mvColor[lIdx]));
+			if(lIdx >= 0 && lIdx < kMaxDrawColorBuffers && mvColor[lIdx].IsSet()) MinSize(vSize, mvColor[lIdx].GetSize());
 		}
-		if(mDepth.IsSet()) MinSize(vSize, GetAttachmentSize(mDepth));
-		if(GetStencilView() != VK_NULL_HANDLE) MinSize(vSize, GetAttachmentSize(mStencil));
+		if(mDepth.IsSet()) MinSize(vSize, mDepth.GetSize());
+		if(GetStencilView() != VK_NULL_HANDLE) MinSize(vSize, mStencil.GetSize());
 		if(vSize.x < 0) vSize = mvSize;
 		return vSize;
 	}

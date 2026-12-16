@@ -290,7 +290,7 @@ find_package(OpenGL REQUIRED)
 find_package(ZLIB REQUIRED)
 mark_as_advanced(NEWTON_LIBRARY ANGELSCRIPT_LIBRARY FBX_LIBRARY GLEW_LIBRARY THEORA_LIBRARY DEVIL_LIBRARY)
 
-# Vulkan backend (work in progress, the OpenGL backend is still the one used by the game)
+# Vulkan backend, chosen with Renderer="Vulkan" in the game's main settings (OpenGL is the default)
 OPTION(HPL2_VULKAN "Build the Vulkan backend" ON)
 if(HPL2_VULKAN)
     # The SDK installer does not always set VULKAN_SDK, so also look in its default folder
@@ -344,6 +344,11 @@ target_compile_definitions(HPL2
 if(HPL2_VULKAN)
     target_include_directories(HPL2 PRIVATE ${VMA_INCLUDE_DIR})
     target_link_libraries(HPL2 Vulkan::Vulkan ${SHADERC_LIBRARY})
+    if(MSVC)
+        # Load the DLLs when first used, so the OpenGL renderer works on computers without them
+        target_link_libraries(HPL2 delayimp)
+        target_link_options(HPL2 INTERFACE "/DELAYLOAD:vulkan-1.dll" "/DELAYLOAD:shaderc_shared.dll")
+    endif()
 endif()
 
 if(LINUX)

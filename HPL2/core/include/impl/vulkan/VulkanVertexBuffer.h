@@ -61,6 +61,11 @@ namespace hpl {
 											int alReserveVtxSize,int alReserveIdxSize);
 
 		bool IsStatic(){ return mUsageType == eVertexBufferUsageType_Static;}
+		/**
+		 * Places each element array and then the indices one after another. Returns the total size.
+		 */
+		VkDeviceSize UpdateLayout();
+		void CopyData(void *apDest);
 		void UploadStatic();
 		void UploadToRing();
 		void DestroyStatic();
@@ -71,12 +76,11 @@ namespace hpl {
 		//One buffer holding all element arrays and the indices
 		VkBuffer mBuffer;
 		void *mpAlloc;
+		VkDeviceSize mlBaseOffset;		//Where the data starts in the buffer, only used in the ring
 		std::vector<VkDeviceSize> mvElementOffset;
 		VkDeviceSize mlIndexOffset;
 
-		//Ring copy for dynamic buffers
-		unsigned long long mlRingFrame;
-		unsigned long long mlRingGeneration;
+		unsigned long long mlRingGeneration;	//When a dynamic buffer was written to the ring, 0 if it has to be written again
 		bool mbCompiled;
 	};
 

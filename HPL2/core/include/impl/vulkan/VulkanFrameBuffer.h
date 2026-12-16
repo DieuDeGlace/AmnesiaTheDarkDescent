@@ -42,8 +42,6 @@ namespace hpl {
 		VkImage GetImage(){ return mImage;}
 		VkImageView GetView(){ return mView;}
 		VkFormat GetFormat(){ return mFormat;}
-		bool HasDepth(){ return mbHasDepth;}
-		bool HasStencil(){ return mbHasStencil;}
 
 	private:
 		cLowLevelGraphicsVulkan *mpGfx;
@@ -51,8 +49,6 @@ namespace hpl {
 		void *mpAlloc;
 		VkImageView mView;
 		VkFormat mFormat;
-		bool mbHasDepth;
-		bool mbHasStencil;
 	};
 
 	//-----------------------------------------
@@ -67,6 +63,7 @@ namespace hpl {
 
 		VkImageView GetView();
 		VkFormat GetFormat();
+		cVector2l GetSize();
 
 		cVulkanTexture *mpTexture;
 		cVulkanDepthStencilBuffer *mpBuffer;

@@ -119,17 +119,20 @@ namespace hpl {
 		
 		//////////////////////////
 		// Graphics
-#ifdef HPL2_VULKAN
+		mpLowLevelGraphics = NULL;
 		if(aRendererAPI == eHplAPI_Vulkan)
 		{
-			mpLowLevelGraphics = hplNew( cLowLevelGraphicsVulkan,() );
+#ifdef HPL2_VULKAN
 			Log("Using Vulkan renderer\n");
-		}
-		else
+			mpLowLevelGraphics = hplNew( cLowLevelGraphicsVulkan,() );
+#else
+			Warning("Vulkan renderer is not included in this build, using OpenGL instead!\n");
 #endif
+		}
+		if(mpLowLevelGraphics == NULL)
 		{
-			mpLowLevelGraphics = hplNew( cLowLevelGraphicsSDL,() );
 			Log("Using OpenGL renderer\n");
+			mpLowLevelGraphics = hplNew( cLowLevelGraphicsSDL,() );
 		}
 		
 		//////////////////////////

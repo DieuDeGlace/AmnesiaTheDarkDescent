@@ -37,6 +37,7 @@
 
 #include <vma/vk_mem_alloc.h>
 
+#include <assert.h>
 #include <cstring>
 #include <cstdlib>
 #include <cmath>
@@ -89,6 +90,29 @@ namespace hpl {
 	bool cVulkanSamplerKey::operator<(const cVulkanSamplerKey& aKey) const
 	{
 		return memcmp(this, &aKey, sizeof(cVulkanSamplerKey)) < 0;
+	}
+
+	//-----------------------------------------------------------------------
+
+	cVulkanBackBuffer::cVulkanBackBuffer()
+	{
+		mColorImage = VK_NULL_HANDLE;
+		mpColorAlloc = NULL;
+		mColorView = VK_NULL_HANDLE;
+		mDepthImage = VK_NULL_HANDLE;
+		mpDepthAlloc = NULL;
+		mDepthView = VK_NULL_HANDLE;
+		mvSize = 0;
+	}
+
+	cVulkanRenderTarget::cVulkanRenderTarget()
+	{
+		mlColorNum = 0;
+		mDepthView = VK_NULL_HANDLE;
+		mStencilView = VK_NULL_HANDLE;
+		mDepthFormat = VK_FORMAT_UNDEFINED;
+		mStencilFormat = VK_FORMAT_UNDEFINED;
+		mvSize = 0;
 	}
 
 	//-----------------------------------------------------------------------
@@ -211,10 +235,8 @@ namespace hpl {
 		mfGammaCorrection = 1.0f;
 		mbGrab = false;
 		mpScreen = NULL;
-		mbInitHasBeenRun = false;
 
 		mSurface = VK_NULL_HANDLE;
-		memset(&mBackBuffer, 0, sizeof(mBackBuffer));
 		mDepthStencilFormat = VK_FORMAT_UNDEFINED;
 		mDescriptorSetLayout = VK_NULL_HANDLE;
 		mPipelineLayout = VK_NULL_HANDLE;
@@ -238,6 +260,10 @@ namespace hpl {
 
 		mbRenderingActive = false;
 		mCurrentCmd = VK_NULL_HANDLE;
+		mbWorkRecorded = false;
+		mLastPipeline = VK_NULL_HANDLE;
+		mBoundPipeline = VK_NULL_HANDLE;
+		mbDynamicStateDirty = true;
 
 		mlQueryCount = 8192;
 		mlQueryUsed = 0;
@@ -270,7 +296,7 @@ namespace hpl {
 			mDevice.WaitIdle();
 
 			//Objects owned by the backend
-			for(std::map<unsigned int, cVulkanProgram*>::iterator it = m_mapFixedFunctionPrograms.begin(); it != m_mapFixedFunctionPrograms.end(); ++it)
+			for(tVulkanProgramMapIt it = m_mapFixedFunctionPrograms.begin(); it != m_mapFixedFunctionPrograms.end(); ++it)
 				hplDelete(it->second);
 			m_mapFixedFunctionPrograms.clear();
 			for(size_t i=0; i<mvFixedFunctionShaders.size(); ++i) hplDelete(mvFixedFunctionShaders[i]);
@@ -282,10 +308,10 @@ namespace hpl {
 				mvDummyTexture[i] = NULL;
 			}
 
-			for(std::map<cVulkanPipelineKey, VkPipeline>::iterator it = m_mapPipelines.begin(); it != m_mapPipelines.end(); ++it)
+			for(tVulkanPipelineMapIt it = m_mapPipelines.begin(); it != m_mapPipelines.end(); ++it)
 				vkDestroyPipeline(device, it->second, NULL);
 			m_mapPipelines.clear();
-			for(std::map<cVulkanSamplerKey, VkSampler>::iterator it = m_mapSamplers.begin(); it != m_mapSamplers.end(); ++it)
+			for(tVulkanSamplerMapIt it = m_mapSamplers.begin(); it != m_mapSamplers.end(); ++it)
 				vkDestroySampler(device, it->second, NULL);
 			m_mapSamplers.clear();
 
@@ -296,7 +322,7 @@ namespace hpl {
 			for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
 			{
 				if(mvQueryPool[i]) vkDestroyQueryPool(device, mvQueryPool[i], NULL);
-				if(mvRingBuffer[i]) vmaDestroyBuffer(mDevice.GetAllocator(), mvRingBuffer[i], (VmaAllocation)mvRingAlloc[i]);
+				mDevice.DestroyBuffer(mvRingBuffer[i], mvRingAlloc[i]);
 			}
 
 			DestroyBackBuffer();
@@ -385,7 +411,15 @@ namespace hpl {
 	#endif
 
 		////////////////////////////////
-		// Vulkan
+		// Vulkan. The DLLs are loaded when first used, so check that they exist
+	#ifdef WIN32
+		if(SDL_LoadObject("vulkan-1.dll")==NULL || SDL_LoadObject("shaderc_shared.dll")==NULL)
+		{
+			FatalError("Could not load the Vulkan libraries: %s\n", SDL_GetError());
+			return false;
+		}
+	#endif
+
 		const char *pValidation = getenv("HPL_VULKAN_VALIDATION");
 		bool bValidation = pValidation && pValidation[0]=='1';
 
@@ -421,7 +455,6 @@ namespace hpl {
 		mfGammaCorrection = 1.0f;
 		SDL_SetWindowBrightness(mpScreen, mfGammaCorrection);
 
-		mbInitHasBeenRun = true;
 		return true;
 	}
 
@@ -437,7 +470,6 @@ namespace hpl {
 		if(CreateBackBuffer(alWidth, alHeight)==false) return false;
 
 		SetupDefaultState();
-		mbInitHasBeenRun = true;
 		return true;
 	}
 
@@ -505,27 +537,9 @@ namespace hpl {
 
 	bool cLowLevelGraphicsVulkan::CreateRingBlock(VkDeviceSize alSize, VkBuffer *apBuffer, void **apAlloc, unsigned char **apData)
 	{
-		VkBufferCreateInfo bufferInfo = {};
-		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-		bufferInfo.size = alSize;
-		bufferInfo.usage =	VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-							VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-
-		VmaAllocationCreateInfo allocInfo = {};
-		allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-		allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-		allocInfo.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-
-		VmaAllocation alloc = NULL;
-		VmaAllocationInfo mapped;
-		if(vmaCreateBuffer(mDevice.GetAllocator(), &bufferInfo, &allocInfo, apBuffer, &alloc, &mapped) != VK_SUCCESS)
-		{
-			*apBuffer = VK_NULL_HANDLE;
-			return false;
-		}
-		*apAlloc = alloc;
-		*apData = (unsigned char*)mapped.pMappedData;
-		return true;
+		VkBufferUsageFlags usage =	VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+									VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+		return mDevice.CreateMappedBuffer(alSize, usage, false, apBuffer, apAlloc, (void**)apData);
 	}
 
 	//-----------------------------------------------------------------------
@@ -690,17 +704,7 @@ namespace hpl {
 		VkImageSubresourceRange depthRange = { VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1 };
 		vkCmdClearDepthStencilImage(cmd, mBackBuffer.mDepthImage, VK_IMAGE_LAYOUT_GENERAL, &clearDepth, 1, &depthRange);
 
-		VkMemoryBarrier2 barrier = {};
-		barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-		barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-		barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-		barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-		barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-		VkDependencyInfo dep = {};
-		dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-		dep.memoryBarrierCount = 1;
-		dep.pMemoryBarriers = &barrier;
-		vkCmdPipelineBarrier2(cmd, &dep);
+		cVulkanDevice::AddFullBarrier(cmd);
 		pDevice->EndSingleTimeCommands(cmd);
 
 		return true;
@@ -717,7 +721,7 @@ namespace hpl {
 		if(mBackBuffer.mDepthView) vkDestroyImageView(device, mBackBuffer.mDepthView, NULL);
 		if(mBackBuffer.mColorImage) vmaDestroyImage(mDevice.GetAllocator(), mBackBuffer.mColorImage, (VmaAllocation)mBackBuffer.mpColorAlloc);
 		if(mBackBuffer.mDepthImage) vmaDestroyImage(mDevice.GetAllocator(), mBackBuffer.mDepthImage, (VmaAllocation)mBackBuffer.mpDepthAlloc);
-		memset(&mBackBuffer, 0, sizeof(mBackBuffer));
+		mBackBuffer = cVulkanBackBuffer();
 	}
 
 	//-----------------------------------------------------------------------
@@ -780,6 +784,8 @@ namespace hpl {
 		mvFrameBufferPos = 0;
 		mvFrameBufferSize = mvScreenSize;
 		mvFrameBufferTotalSize = mvScreenSize;
+
+		mbDynamicStateDirty = true;
 	}
 
 	//-----------------------------------------------------------------------
@@ -967,12 +973,24 @@ namespace hpl {
 		mbRenderingActive = false;
 		mlActiveQuery = -1;
 
+		OnNewCommandBuffer();
 		ResetRingForFrame();
 
+		//The GPU is done with the frame that used the pool before, so it can be reset by the CPU
 		int lIdx = mDevice.GetCurrentFrameIndex();
-		vkCmdResetQueryPool(mCurrentCmd, mvQueryPool[lIdx], 0, mlQueryCount);
+		vkResetQueryPool(mDevice.GetDevice(), mvQueryPool[lIdx], 0, mlQueryCount);
 		mvQueryPoolFrame[lIdx] = mDevice.GetFrameCount();
 		mlQueryUsed = 0;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelGraphicsVulkan::OnNewCommandBuffer()
+	{
+		//Nothing is kept from the last command buffer
+		mBoundPipeline = VK_NULL_HANDLE;
+		mbDynamicStateDirty = true;
+		mbWorkRecorded = false;
 	}
 
 	//-----------------------------------------------------------------------
@@ -1034,22 +1052,51 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	cVulkanRingAlloc cLowLevelGraphicsVulkan::AllocIndices(	const unsigned int *apIndices, int alCount,
+															eVertexBufferDrawType *apDrawType, int *apIndexNum)
+	{
+		bool bQuad = *apDrawType == eVertexBufferDrawType_Quad;
+		bool bLineLoop = *apDrawType == eVertexBufferDrawType_LineLoop;
+
+		int lIndexNum = alCount;
+		if(bQuad)						lIndexNum = (alCount/4)*6;
+		if(bLineLoop && alCount > 0)	lIndexNum = alCount+1;
+		*apIndexNum = lIndexNum;
+
+		if(lIndexNum <= 0)
+		{
+			cVulkanRingAlloc empty = { VK_NULL_HANDLE, 0, NULL };
+			return empty;
+		}
+
+		cVulkanRingAlloc ring = AllocRing(lIndexNum*sizeof(unsigned int), 4);
+		unsigned int *pDest = (unsigned int*)ring.mpData;
+		if(bQuad)
+		{
+			for(int i=0; i+3<alCount; i+=4)
+			{
+				*pDest++ = apIndices[i];	*pDest++ = apIndices[i+1];	*pDest++ = apIndices[i+2];
+				*pDest++ = apIndices[i];	*pDest++ = apIndices[i+2];	*pDest++ = apIndices[i+3];
+			}
+			*apDrawType = eVertexBufferDrawType_Tri;
+		}
+		else
+		{
+			memcpy(pDest, apIndices, alCount*sizeof(unsigned int));
+			if(bLineLoop)
+			{
+				pDest[alCount] = apIndices[0];
+				*apDrawType = eVertexBufferDrawType_LineStrip;
+			}
+		}
+		return ring;
+	}
+
+	//-----------------------------------------------------------------------
+
 	void cLowLevelGraphicsVulkan::FullBarrier()
 	{
-		VkCommandBuffer cmd = GetCommandBuffer();
-
-		VkMemoryBarrier2 barrier = {};
-		barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-		barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-		barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-		barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-		barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-
-		VkDependencyInfo dep = {};
-		dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-		dep.memoryBarrierCount = 1;
-		dep.pMemoryBarriers = &barrier;
-		vkCmdPipelineBarrier2(cmd, &dep);
+		cVulkanDevice::AddFullBarrier(GetCommandBuffer());
 	}
 
 	//-----------------------------------------------------------------------
@@ -1078,35 +1125,58 @@ namespace hpl {
 
 		EndRendering();
 		mCurrentCmd = mDevice.FlushFrame();
+
+		//Extra ring blocks are destroyed by the flush, so always start over with the frame's own ring
+		OnNewCommandBuffer();
+		ResetRingForFrame();
 	}
 
 	//-----------------------------------------------------------------------
 
-	cVector2l cLowLevelGraphicsVulkan::GetRenderTargetSize()
-	{
-		if(mpFrameBuffer) return static_cast<cVulkanFrameBuffer*>(mpFrameBuffer)->GetAttachmentMinSize();
-		return mBackBuffer.mvSize;
-	}
-
-	void cLowLevelGraphicsVulkan::GetRenderTargetFormats(cVulkanPipelineKey *apKey)
+	void cLowLevelGraphicsVulkan::UpdateRenderTarget()
 	{
 		if(mpFrameBuffer)
 		{
 			cVulkanFrameBuffer *pFrameBuffer = static_cast<cVulkanFrameBuffer*>(mpFrameBuffer);
-			VkImageView vViews[kMaxDrawColorBuffers];
-			VkFormat vFormats[kMaxDrawColorBuffers];
-			apKey->mlColorFormatNum = pFrameBuffer->GetColorTargets(vViews, vFormats);
-			for(int i=0; i<apKey->mlColorFormatNum; ++i) apKey->mlColorFormat[i] = vFormats[i];
-			apKey->mlDepthFormat = pFrameBuffer->GetDepthFormat();
-			apKey->mlStencilFormat = pFrameBuffer->GetStencilFormat();
+			mRenderTarget.mlColorNum = pFrameBuffer->GetColorTargets(mRenderTarget.mvColorView, mRenderTarget.mvColorFormat);
+			mRenderTarget.mDepthView = pFrameBuffer->GetDepthView();
+			mRenderTarget.mStencilView = pFrameBuffer->GetStencilView();
+			mRenderTarget.mDepthFormat = pFrameBuffer->GetDepthFormat();
+			mRenderTarget.mStencilFormat = pFrameBuffer->GetStencilFormat();
+			mRenderTarget.mvSize = pFrameBuffer->GetAttachmentMinSize();
 		}
 		else
 		{
-			apKey->mlColorFormatNum = 1;
-			apKey->mlColorFormat[0] = VK_FORMAT_R8G8B8A8_UNORM;
-			apKey->mlDepthFormat = mDepthStencilFormat;
-			apKey->mlStencilFormat = mDepthStencilFormat;
+			mRenderTarget.mlColorNum = 1;
+			mRenderTarget.mvColorView[0] = mBackBuffer.mColorView;
+			mRenderTarget.mvColorFormat[0] = VK_FORMAT_R8G8B8A8_UNORM;
+			mRenderTarget.mDepthView = mBackBuffer.mDepthView;
+			mRenderTarget.mStencilView = mBackBuffer.mDepthView;
+			mRenderTarget.mDepthFormat = mDepthStencilFormat;
+			mRenderTarget.mStencilFormat = mDepthStencilFormat;
+			mRenderTarget.mvSize = mBackBuffer.mvSize;
 		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cLowLevelGraphicsVulkan::GetScissorRect(VkRect2D *apRect)
+	{
+		cVector2l vMin = 0;
+		cVector2l vMax = mRenderTarget.mvSize;
+		if(mbScissorActive)
+		{
+			vMin.x = cMath::Max(vMin.x, mvScissorPos.x);
+			vMin.y = cMath::Max(vMin.y, mvScissorPos.y);
+			vMax.x = cMath::Min(vMax.x, mvScissorPos.x + mvScissorSize.x);
+			vMax.y = cMath::Min(vMax.y, mvScissorPos.y + mvScissorSize.y);
+		}
+
+		apRect->offset.x = vMin.x;
+		apRect->offset.y = vMin.y;
+		apRect->extent.width = cMath::Max(vMax.x - vMin.x, 0);
+		apRect->extent.height = cMath::Max(vMax.y - vMin.y, 0);
+		return apRect->extent.width > 0 && apRect->extent.height > 0;
 	}
 
 	//-----------------------------------------------------------------------
@@ -1116,64 +1186,41 @@ namespace hpl {
 		if(mbRenderingActive) return;
 		VkCommandBuffer cmd = GetCommandBuffer();
 
+		UpdateRenderTarget();
+
+		VkRenderingAttachmentInfo attachment = {};
+		attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+		attachment.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+		attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
 		VkRenderingAttachmentInfo vColor[kMaxDrawColorBuffers];
-		VkRenderingAttachmentInfo depth = {};
-		VkRenderingAttachmentInfo stencil = {};
-		int lColorNum = 0;
-		VkImageView depthView = VK_NULL_HANDLE;
-		VkImageView stencilView = VK_NULL_HANDLE;
-		VkImageView vViews[kMaxDrawColorBuffers];
-
-		if(mpFrameBuffer)
+		for(int i=0; i<mRenderTarget.mlColorNum; ++i)
 		{
-			cVulkanFrameBuffer *pFrameBuffer = static_cast<cVulkanFrameBuffer*>(mpFrameBuffer);
-			VkFormat vFormats[kMaxDrawColorBuffers];
-			lColorNum = pFrameBuffer->GetColorTargets(vViews, vFormats);
-			depthView = pFrameBuffer->GetDepthView();
-			stencilView = pFrameBuffer->GetStencilView();
-		}
-		else
-		{
-			lColorNum = 1;
-			vViews[0] = mBackBuffer.mColorView;
-			depthView = mBackBuffer.mDepthView;
-			stencilView = mBackBuffer.mDepthView;
+			vColor[i] = attachment;
+			vColor[i].imageView = mRenderTarget.mvColorView[i];
 		}
 
-		for(int i=0; i<lColorNum; ++i)
-		{
-			VkRenderingAttachmentInfo info = {};
-			info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-			info.imageView = vViews[i];
-			info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-			info.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-			info.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-			vColor[i] = info;
-		}
-
-		depth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-		depth.imageView = depthView;
-		depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-		depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-		depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-
-		stencil = depth;
-		stencil.imageView = stencilView;
-
-		cVector2l vSize = GetRenderTargetSize();
+		VkRenderingAttachmentInfo depth = attachment;
+		depth.imageView = mRenderTarget.mDepthView;
+		VkRenderingAttachmentInfo stencil = attachment;
+		stencil.imageView = mRenderTarget.mStencilView;
 
 		VkRenderingInfo renderingInfo = {};
 		renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-		renderingInfo.renderArea.extent.width = vSize.x > 0 ? vSize.x : 1;
-		renderingInfo.renderArea.extent.height = vSize.y > 0 ? vSize.y : 1;
+		renderingInfo.renderArea.extent.width = cMath::Max(mRenderTarget.mvSize.x, 1);
+		renderingInfo.renderArea.extent.height = cMath::Max(mRenderTarget.mvSize.y, 1);
 		renderingInfo.layerCount = 1;
-		renderingInfo.colorAttachmentCount = lColorNum;
-		renderingInfo.pColorAttachments = lColorNum ? vColor : NULL;
-		renderingInfo.pDepthAttachment = depthView ? &depth : NULL;
-		renderingInfo.pStencilAttachment = stencilView ? &stencil : NULL;
+		renderingInfo.colorAttachmentCount = mRenderTarget.mlColorNum;
+		renderingInfo.pColorAttachments = mRenderTarget.mlColorNum ? vColor : NULL;
+		renderingInfo.pDepthAttachment = mRenderTarget.mDepthView ? &depth : NULL;
+		renderingInfo.pStencilAttachment = mRenderTarget.mStencilView ? &stencil : NULL;
 
 		vkCmdBeginRendering(cmd, &renderingInfo);
 		mbRenderingActive = true;
+
+		//Viewport and scissor depend on the size
+		mbDynamicStateDirty = true;
 	}
 
 	//-----------------------------------------------------------------------
@@ -1187,9 +1234,6 @@ namespace hpl {
 	void cLowLevelGraphicsVulkan::ClearFrameBuffer(tClearFrameBufferFlag aFlags)
 	{
 		BeginRenderingIfNeeded();
-
-		cVulkanPipelineKey formats;
-		GetRenderTargetFormats(&formats);
 
 		VkClearAttachment vClears[kMaxDrawColorBuffers+1];
 		int lClearNum = 0;
@@ -1206,9 +1250,9 @@ namespace hpl {
 			}
 			if(bAny)
 			{
-				for(int i=0; i<formats.mlColorFormatNum; ++i)
+				for(int i=0; i<mRenderTarget.mlColorNum; ++i)
 				{
-					if(formats.mlColorFormat[i] == VK_FORMAT_UNDEFINED) continue;
+					if(mRenderTarget.mvColorFormat[i] == VK_FORMAT_UNDEFINED) continue;
 					VkClearAttachment& clear = vClears[lClearNum++];
 					clear.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 					clear.colorAttachment = i;
@@ -1221,9 +1265,9 @@ namespace hpl {
 		}
 
 		VkImageAspectFlags depthAspect = 0;
-		if((aFlags & eClearFrameBufferFlag_Depth) && mbDepthWrite && formats.mlDepthFormat != VK_FORMAT_UNDEFINED)
+		if((aFlags & eClearFrameBufferFlag_Depth) && mbDepthWrite && mRenderTarget.mDepthFormat != VK_FORMAT_UNDEFINED)
 			depthAspect |= VK_IMAGE_ASPECT_DEPTH_BIT;
-		if((aFlags & eClearFrameBufferFlag_Stencil) && (mlStencilWriteMask & 0xFF) && formats.mlStencilFormat != VK_FORMAT_UNDEFINED)
+		if((aFlags & eClearFrameBufferFlag_Stencil) && (mlStencilWriteMask & 0xFF) && mRenderTarget.mStencilFormat != VK_FORMAT_UNDEFINED)
 			depthAspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
 		if(depthAspect)
 		{
@@ -1236,25 +1280,11 @@ namespace hpl {
 		if(lClearNum == 0) return;
 
 		//Scissor limits clears, the viewport does not
-		cVector2l vSize = GetRenderTargetSize();
-		int lX0 = 0, lY0 = 0, lX1 = vSize.x, lY1 = vSize.y;
-		if(mbScissorActive)
-		{
-			lX0 = cMath::Max(lX0, mvScissorPos.x);
-			lY0 = cMath::Max(lY0, mvScissorPos.y);
-			lX1 = cMath::Min(lX1, mvScissorPos.x + mvScissorSize.x);
-			lY1 = cMath::Min(lY1, mvScissorPos.y + mvScissorSize.y);
-		}
-		if(lX1 <= lX0 || lY1 <= lY0) return;
-
 		VkClearRect rect = {};
-		rect.rect.offset.x = lX0;
-		rect.rect.offset.y = lY0;
-		rect.rect.extent.width = lX1 - lX0;
-		rect.rect.extent.height = lY1 - lY0;
-		rect.baseArrayLayer = 0;
+		if(GetScissorRect(&rect.rect)==false) return;
 		rect.layerCount = 1;
 		vkCmdClearAttachments(mCurrentCmd, lClearNum, vClears, 1, &rect);
+		mbWorkRecorded = true;
 	}
 
 	//-----------------------------------------------------------------------
@@ -1280,10 +1310,7 @@ namespace hpl {
 			*apFormat = pImage->mFormat;
 			*apMip = pAttachment->mlMipLevel;
 			*apLayer = pAttachment->mlLayer;
-			*apSize = cVector2l(pAttachment->mpTexture->GetSize().x >> pAttachment->mlMipLevel,
-								pAttachment->mpTexture->GetSize().y >> pAttachment->mlMipLevel);
-			if(apSize->x < 1) apSize->x = 1;
-			if(apSize->y < 1) apSize->y = 1;
+			*apSize = pAttachment->GetSize();
 		}
 		else
 		{
@@ -1334,9 +1361,8 @@ namespace hpl {
 		h = cMath::Min(h, cMath::Min(vSrcSize.y - sy, apTex->GetHeight() - dy));
 		if(w <= 0 || h <= 0) return;
 
+		VkCommandBuffer cmd = GetCommandBuffer();
 		EndRendering();
-		FullBarrier();
-		VkCommandBuffer cmd = mCurrentCmd;
 
 		if(srcFormat == pDst->mFormat)
 		{
@@ -1413,43 +1439,15 @@ namespace hpl {
 		if(lX1 <= lX0 || lY1 <= lY0) return pBitmap;
 		int lW = lX1 - lX0, lH = lY1 - lY0;
 
-		//Copy to a host buffer and wait for it
-		VkBufferCreateInfo bufferInfo = {};
-		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-		bufferInfo.size = (VkDeviceSize)lW * lH * 4;
-		bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-		VmaAllocationCreateInfo allocInfo = {};
-		allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-		allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-		VkBuffer buffer;
-		VmaAllocation alloc;
-		VmaAllocationInfo mapped;
-		if(vmaCreateBuffer(mDevice.GetAllocator(), &bufferInfo, &allocInfo, &buffer, &alloc, &mapped) != VK_SUCCESS) return pBitmap;
+		std::vector<unsigned char> vData;
+		if(ReadImage(srcImage, lSrcMip, lSrcLayer, cVector2l(lX0, lY0), cVector2l(lW, lH), vData)==false) return pBitmap;
 
-		EndRendering();
-		FullBarrier();
-		VkBufferImageCopy region = {};
-		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		region.imageSubresource.mipLevel = lSrcMip;
-		region.imageSubresource.baseArrayLayer = lSrcLayer;
-		region.imageSubresource.layerCount = 1;
-		region.imageOffset.x = lX0;
-		region.imageOffset.y = lY0;
-		region.imageExtent.width = lW;
-		region.imageExtent.height = lH;
-		region.imageExtent.depth = 1;
-		vkCmdCopyImageToBuffer(mCurrentCmd, srcImage, VK_IMAGE_LAYOUT_GENERAL, buffer, 1, &region);
-		FullBarrier();
-		FlushAndWait();
-
-		vmaInvalidateAllocation(mDevice.GetAllocator(), alloc, 0, VK_WHOLE_SIZE);
-		const unsigned char *pSrc = (const unsigned char*)mapped.pMappedData;
 		bool bSrcBGR = srcFormat == VK_FORMAT_B8G8R8A8_UNORM;
 		bool bDstBGR = pixelFormat == ePixelFormat_BGR || pixelFormat == ePixelFormat_BGRA;
 		for(int y=0; y<lH; ++y)
 		for(int x=0; x<lW; ++x)
 		{
-			const unsigned char *pPixel = pSrc + ((size_t)y*lW + x)*4;
+			const unsigned char *pPixel = &vData[((size_t)y*lW + x)*4];
 			unsigned char vRGBA[4] = { pPixel[0], pPixel[1], pPixel[2], pPixel[3] };
 			if(bSrcBGR != bDstBGR){ unsigned char t = vRGBA[0]; vRGBA[0] = vRGBA[2]; vRGBA[2] = t;}
 
@@ -1459,46 +1457,47 @@ namespace hpl {
 			for(int c=0; c<lDestBpp && c<4; ++c) pOut[c] = vRGBA[c];
 		}
 
-		vmaDestroyBuffer(mDevice.GetAllocator(), buffer, alloc);
 		return pBitmap;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cLowLevelGraphicsVulkan::ReadImage(VkImage aImage, int alMip, int alLayer, const cVector2l& avPos, const cVector2l& avSize,
+											std::vector<unsigned char>& avData)
+	{
+		avData.resize((size_t)avSize.x * avSize.y * 4);
+
+		VkBuffer buffer;
+		void *pAlloc, *pData;
+		if(mDevice.CreateMappedBuffer(avData.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, &buffer, &pAlloc, &pData)==false) return false;
+
+		VkCommandBuffer cmd = GetCommandBuffer();
+		EndRendering();
+
+		VkBufferImageCopy region = {};
+		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		region.imageSubresource.mipLevel = alMip;
+		region.imageSubresource.baseArrayLayer = alLayer;
+		region.imageSubresource.layerCount = 1;
+		region.imageOffset.x = avPos.x;
+		region.imageOffset.y = avPos.y;
+		region.imageExtent.width = avSize.x;
+		region.imageExtent.height = avSize.y;
+		region.imageExtent.depth = 1;
+		vkCmdCopyImageToBuffer(cmd, aImage, VK_IMAGE_LAYOUT_GENERAL, buffer, 1, &region);
+		FullBarrier();
+		FlushAndWait();
+
+		memcpy(&avData[0], pData, avData.size());
+		mDevice.DestroyBuffer(buffer, pAlloc);
+		return true;
 	}
 
 	//-----------------------------------------------------------------------
 
 	bool cLowLevelGraphicsVulkan::ReadBackBuffer(std::vector<unsigned char>& avPixels)
 	{
-		int lW = mBackBuffer.mvSize.x, lH = mBackBuffer.mvSize.y;
-		avPixels.resize((size_t)lW*lH*4);
-
-		VkBufferCreateInfo bufferInfo = {};
-		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-		bufferInfo.size = avPixels.size();
-		bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-		VmaAllocationCreateInfo allocInfo = {};
-		allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-		allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-		VkBuffer buffer;
-		VmaAllocation alloc;
-		VmaAllocationInfo mapped;
-		if(vmaCreateBuffer(mDevice.GetAllocator(), &bufferInfo, &allocInfo, &buffer, &alloc, &mapped) != VK_SUCCESS) return false;
-
-		GetCommandBuffer();
-		EndRendering();
-		FullBarrier();
-		VkBufferImageCopy region = {};
-		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		region.imageSubresource.layerCount = 1;
-		region.imageExtent.width = lW;
-		region.imageExtent.height = lH;
-		region.imageExtent.depth = 1;
-		vkCmdCopyImageToBuffer(mCurrentCmd, mBackBuffer.mColorImage, VK_IMAGE_LAYOUT_GENERAL, buffer, 1, &region);
-		FullBarrier();
-		FlushAndWait();
-
-		vmaInvalidateAllocation(mDevice.GetAllocator(), alloc, 0, VK_WHOLE_SIZE);
-		memcpy(&avPixels[0], mapped.pMappedData, avPixels.size());
-		vmaDestroyBuffer(mDevice.GetAllocator(), buffer, alloc);
-		return true;
+		return ReadImage(mBackBuffer.mColorImage, 0, 0, 0, mBackBuffer.mvSize, avPixels);
 	}
 
 	//-----------------------------------------------------------------------
@@ -1511,7 +1510,12 @@ namespace hpl {
 
 	void cLowLevelGraphicsVulkan::FlushRendering()
 	{
-		//Commands are submitted at the end of the frame
+		//Lets the GPU start on what is recorded so far. Ignored if there is nothing new, the engine calls this often
+		if(mDevice.IsFrameStarted()==false || mbWorkRecorded==false) return;
+
+		EndRendering();
+		mCurrentCmd = mDevice.SubmitFramePart();
+		OnNewCommandBuffer();
 	}
 
 	//-----------------------------------------------------------------------
@@ -1520,7 +1524,6 @@ namespace hpl {
 	{
 		VkCommandBuffer cmd = GetCommandBuffer();
 		EndRendering();
-		FullBarrier();
 
 		if(mSurface)
 		{
@@ -1602,11 +1605,11 @@ namespace hpl {
 		mvColorWrite[0] = abR; mvColorWrite[1] = abG; mvColorWrite[2] = abB; mvColorWrite[3] = abA;
 	}
 
-	void cLowLevelGraphicsVulkan::SetDepthWriteActive(bool abX){ mbDepthWrite = abX;}
-	void cLowLevelGraphicsVulkan::SetCullActive(bool abX){ mbCullActive = abX;}
-	void cLowLevelGraphicsVulkan::SetCullMode(eCullMode aMode){ mCullMode = aMode;}
-	void cLowLevelGraphicsVulkan::SetDepthTestActive(bool abX){ mbDepthTestActive = abX;}
-	void cLowLevelGraphicsVulkan::SetDepthTestFunc(eDepthTestFunc aFunc){ mDepthTestFunc = aFunc;}
+	void cLowLevelGraphicsVulkan::SetDepthWriteActive(bool abX){ mbDepthWrite = abX; mbDynamicStateDirty = true;}
+	void cLowLevelGraphicsVulkan::SetCullActive(bool abX){ mbCullActive = abX; mbDynamicStateDirty = true;}
+	void cLowLevelGraphicsVulkan::SetCullMode(eCullMode aMode){ mCullMode = aMode; mbDynamicStateDirty = true;}
+	void cLowLevelGraphicsVulkan::SetDepthTestActive(bool abX){ mbDepthTestActive = abX; mbDynamicStateDirty = true;}
+	void cLowLevelGraphicsVulkan::SetDepthTestFunc(eDepthTestFunc aFunc){ mDepthTestFunc = aFunc; mbDynamicStateDirty = true;}
 	void cLowLevelGraphicsVulkan::SetAlphaTestActive(bool abX){ mbAlphaTestActive = abX;}
 
 	void cLowLevelGraphicsVulkan::SetAlphaTestFunc(eAlphaTestFunc aFunc,float afRef)
@@ -1617,8 +1620,8 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cLowLevelGraphicsVulkan::SetStencilActive(bool abX){ mbStencilActive = abX;}
-	void cLowLevelGraphicsVulkan::SetStencilWriteMask(unsigned int alMask){ mlStencilWriteMask = alMask;}
+	void cLowLevelGraphicsVulkan::SetStencilActive(bool abX){ mbStencilActive = abX; mbDynamicStateDirty = true;}
+	void cLowLevelGraphicsVulkan::SetStencilWriteMask(unsigned int alMask){ mlStencilWriteMask = alMask; mbDynamicStateDirty = true;}
 
 	void cLowLevelGraphicsVulkan::SetStencil(	eStencilFunc aFunc,int alRef, unsigned int aMask,
 												eStencilOp aFailOp,eStencilOp aZFailOp,eStencilOp aZPassOp)
@@ -1633,6 +1636,7 @@ namespace hpl {
 		}
 		mlStencilRef = alRef;
 		mlStencilMask = aMask;
+		mbDynamicStateDirty = true;
 	}
 
 	void cLowLevelGraphicsVulkan::SetStencilTwoSide(eStencilFunc aFrontFunc,eStencilFunc aBackFunc,
@@ -1650,11 +1654,12 @@ namespace hpl {
 		mvStencilZPassOp[1] = aBackZPassOp;
 		mlStencilRef = alRef;
 		mlStencilMask = aMask;
+		mbDynamicStateDirty = true;
 	}
 
 	//-----------------------------------------------------------------------
 
-	void cLowLevelGraphicsVulkan::SetScissorActive(bool abX){ mbScissorActive = abX;}
+	void cLowLevelGraphicsVulkan::SetScissorActive(bool abX){ mbScissorActive = abX; mbDynamicStateDirty = true;}
 
 	void cLowLevelGraphicsVulkan::SetScissorRect(const cVector2l& avPos, const cVector2l& avSize)
 	{
@@ -1665,6 +1670,7 @@ namespace hpl {
 
 		mvScissorPos = cVector2l(avPos.x, (vFrameBufferSize.y - avPos.y)-avSize.y);
 		mvScissorSize = avSize;
+		mbDynamicStateDirty = true;
 	}
 
 	//-----------------------------------------------------------------------
@@ -1719,12 +1725,13 @@ namespace hpl {
 		mvBlendFunc[3] = aDestFactorAlpha;
 	}
 
-	void cLowLevelGraphicsVulkan::SetPolygonOffsetActive(bool abX){ mbPolygonOffsetActive = abX;}
+	void cLowLevelGraphicsVulkan::SetPolygonOffsetActive(bool abX){ mbPolygonOffsetActive = abX; mbDynamicStateDirty = true;}
 
 	void cLowLevelGraphicsVulkan::SetPolygonOffset(float afBias,float afSlopeScaleBias)
 	{
 		mfPolygonOffsetBias = afBias;
 		mfPolygonOffsetSlope = afSlopeScaleBias;
+		mbDynamicStateDirty = true;
 	}
 
 	//-----------------------------------------------------------------------
@@ -1826,7 +1833,7 @@ namespace hpl {
 			if(mvCurrentTexture[i]) lKey |= (unsigned int)(mvCurrentTexture[i]->GetType()+1) << (i*3);
 		}
 
-		std::map<unsigned int, cVulkanProgram*>::iterator it = m_mapFixedFunctionPrograms.find(lKey);
+		tVulkanProgramMapIt it = m_mapFixedFunctionPrograms.find(lKey);
 		if(it != m_mapFixedFunctionPrograms.end()) return it->second;
 
 		////////////////////////////////
@@ -1844,16 +1851,18 @@ namespace hpl {
 			if(i==0)	sVtx += "\tgl_TexCoord[0] = gl_TextureMatrix[0] * gl_MultiTexCoord0;\n";
 			else		sVtx += "\tgl_TexCoord[" + sUnit + "] = gl_MultiTexCoord" + sUnit + ";\n";
 
-			tString sCoord = "gl_TexCoord[" + sUnit + "]";
+			tString sSampler, sFunc, sSwizzle;
 			switch(type)
 			{
-			case eTextureType_1D:		sFrag += "uniform sampler1D hplTex" + sUnit + ";\n"; sFragBody += "\tvColor *= texture1D(hplTex" + sUnit + ", " + sCoord + ".x);\n"; break;
-			case eTextureType_2D:		sFrag += "uniform sampler2D hplTex" + sUnit + ";\n"; sFragBody += "\tvColor *= texture2D(hplTex" + sUnit + ", " + sCoord + ".xy);\n"; break;
-			case eTextureType_Rect:		sFrag += "uniform sampler2DRect hplTex" + sUnit + ";\n"; sFragBody += "\tvColor *= texture2DRect(hplTex" + sUnit + ", " + sCoord + ".xy);\n"; break;
-			case eTextureType_CubeMap:	sFrag += "uniform samplerCube hplTex" + sUnit + ";\n"; sFragBody += "\tvColor *= textureCube(hplTex" + sUnit + ", " + sCoord + ".xyz);\n"; break;
-			case eTextureType_3D:		sFrag += "uniform sampler3D hplTex" + sUnit + ";\n"; sFragBody += "\tvColor *= texture3D(hplTex" + sUnit + ", " + sCoord + ".xyz);\n"; break;
-			default: break;
+			case eTextureType_1D:		sSampler = "sampler1D";		sFunc = "texture1D";		sSwizzle = "x"; break;
+			case eTextureType_2D:		sSampler = "sampler2D";		sFunc = "texture2D";		sSwizzle = "xy"; break;
+			case eTextureType_Rect:		sSampler = "sampler2DRect";	sFunc = "texture2DRect";	sSwizzle = "xy"; break;
+			case eTextureType_CubeMap:	sSampler = "samplerCube";	sFunc = "textureCube";		sSwizzle = "xyz"; break;
+			case eTextureType_3D:		sSampler = "sampler3D";		sFunc = "texture3D";		sSwizzle = "xyz"; break;
+			default: continue;
 			}
+			sFrag += "uniform " + sSampler + " hplTex" + sUnit + ";\n";
+			sFragBody += "\tvColor *= " + sFunc + "(hplTex" + sUnit + ", gl_TexCoord[" + sUnit + "]." + sSwizzle + ");\n";
 		}
 		sVtx += "}\n";
 		sFrag += sFragBody + "\tgl_FragColor = vColor;\n}\n";
@@ -1895,8 +1904,16 @@ namespace hpl {
 
 	VkPipeline cLowLevelGraphicsVulkan::GetPipeline(const cVulkanPipelineKey& aKey, cVulkanProgram *apProgram)
 	{
-		std::map<cVulkanPipelineKey, VkPipeline>::iterator it = m_mapPipelines.find(aKey);
-		if(it != m_mapPipelines.end()) return it->second;
+		//Most draws use the same pipeline as the one before
+		if(mLastPipeline != VK_NULL_HANDLE && memcmp(&aKey, &mLastPipelineKey, sizeof(aKey))==0) return mLastPipeline;
+		mLastPipelineKey = aKey;
+
+		tVulkanPipelineMapIt it = m_mapPipelines.find(aKey);
+		if(it != m_mapPipelines.end())
+		{
+			mLastPipeline = it->second;
+			return mLastPipeline;
+		}
 
 		////////////////////////////////
 		// Shaders
@@ -2023,6 +2040,7 @@ namespace hpl {
 			pipeline = VK_NULL_HANDLE;
 		}
 		m_mapPipelines[aKey] = pipeline;
+		mLastPipeline = pipeline;
 		return pipeline;
 	}
 
@@ -2030,7 +2048,8 @@ namespace hpl {
 
 	void cLowLevelGraphicsVulkan::SetDynamicState(VkCommandBuffer aCmd)
 	{
-		cVector2l vRenderSize = GetRenderTargetSize();
+		if(mbDynamicStateDirty==false) return;
+		mbDynamicStateDirty = false;
 
 		//Viewport, same numbers as glViewport (memory rows are the same as in OpenGL)
 		VkViewport viewport;
@@ -2042,24 +2061,11 @@ namespace hpl {
 		viewport.maxDepth = 1.0f;
 		vkCmdSetViewport(aCmd, 0, 1, &viewport);
 
-		int lX0 = 0, lY0 = 0, lX1 = vRenderSize.x, lY1 = vRenderSize.y;
-		if(mbScissorActive)
-		{
-			lX0 = cMath::Max(lX0, mvScissorPos.x);
-			lY0 = cMath::Max(lY0, mvScissorPos.y);
-			lX1 = cMath::Min(lX1, mvScissorPos.x + mvScissorSize.x);
-			lY1 = cMath::Min(lY1, mvScissorPos.y + mvScissorSize.y);
-			if(lX1 < lX0) lX1 = lX0;
-			if(lY1 < lY0) lY1 = lY0;
-		}
 		VkRect2D scissor;
-		scissor.offset.x = lX0;
-		scissor.offset.y = lY0;
-		scissor.extent.width = lX1 - lX0;
-		scissor.extent.height = lY1 - lY0;
+		GetScissorRect(&scissor);	//May be empty, then nothing is drawn
 		vkCmdSetScissor(aCmd, 0, 1, &scissor);
 
-		//The frame buffer rows are flipped compared to OpenGL window coordinates, so the winding is too
+		//The rows in memory are the same as in OpenGL, but Vulkan counts the winding with y going down, so it is the opposite
 		vkCmdSetCullMode(aCmd, mbCullActive ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE);
 		vkCmdSetFrontFace(aCmd, mCullMode == eCullMode_Clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
 
@@ -2237,7 +2243,7 @@ namespace hpl {
 
 	VkSampler cLowLevelGraphicsVulkan::GetSampler(const cVulkanSamplerKey& aKey)
 	{
-		std::map<cVulkanSamplerKey, VkSampler>::iterator it = m_mapSamplers.find(aKey);
+		tVulkanSamplerMapIt it = m_mapSamplers.find(aKey);
 		if(it != m_mapSamplers.end()) return it->second;
 
 		VkSamplerCreateInfo info = {};
@@ -2348,7 +2354,10 @@ namespace hpl {
 		}
 		key.mlColorWriteMask =	(mvColorWrite[0] ? VK_COLOR_COMPONENT_R_BIT : 0) | (mvColorWrite[1] ? VK_COLOR_COMPONENT_G_BIT : 0) |
 								(mvColorWrite[2] ? VK_COLOR_COMPONENT_B_BIT : 0) | (mvColorWrite[3] ? VK_COLOR_COMPONENT_A_BIT : 0);
-		GetRenderTargetFormats(&key);
+		key.mlColorFormatNum = mRenderTarget.mlColorNum;
+		for(int i=0; i<mRenderTarget.mlColorNum; ++i) key.mlColorFormat[i] = mRenderTarget.mvColorFormat[i];
+		key.mlDepthFormat = mRenderTarget.mDepthFormat;
+		key.mlStencilFormat = mRenderTarget.mStencilFormat;
 
 		VkPipeline pipeline = GetPipeline(key, pProgram);
 		if(pipeline == VK_NULL_HANDLE) return;
@@ -2367,7 +2376,11 @@ namespace hpl {
 			WriteBuiltins(pProgram, (eGpuShaderType)stage, (unsigned char*)vUniforms[stage].mpData);
 		}
 
-		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+		if(pipeline != mBoundPipeline)
+		{
+			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+			mBoundPipeline = pipeline;
+		}
 		SetDynamicState(cmd);
 		PushDescriptors(cmd, pProgram, vUniforms, vUniformSizes);
 
@@ -2386,6 +2399,7 @@ namespace hpl {
 		{
 			vkCmdDraw(cmd, alCount, 1, 0, 0);
 		}
+		mbWorkRecorded = true;
 	}
 
 	//-----------------------------------------------------------------------
@@ -2423,29 +2437,33 @@ namespace hpl {
 		int lVertexNum = (int)mvImmediateVertices.size() / kImmediateStride;
 		if(lVertexNum == 0) return;
 
-		//Quads to triangles
-		std::vector<float> vTris;
 		const float *pVertices = &mvImmediateVertices[0];
+		size_t lVertexBytes = kImmediateStride * sizeof(float);
+		cVulkanRingAlloc ring;
+
+		//Quads to triangles
 		if(aDrawType == eVertexBufferDrawType_Quad)
 		{
 			static const int vOrder[6] = { 0, 1, 2, 0, 2, 3 };
-			for(int q=0; q+3<lVertexNum; q+=4)
+			int lQuadNum = lVertexNum / 4;
+			if(lQuadNum == 0) return;
+
+			ring = AllocRing(lQuadNum * 6 * lVertexBytes, 16);
+			float *pDest = (float*)ring.mpData;
+			for(int quad=0; quad<lQuadNum; ++quad)
+			for(int i=0; i<6; ++i)
 			{
-				for(int i=0; i<6; ++i)
-				{
-					const float *pSrc = pVertices + (q + vOrder[i])*kImmediateStride;
-					vTris.insert(vTris.end(), pSrc, pSrc + kImmediateStride);
-				}
+				memcpy(pDest, pVertices + (quad*4 + vOrder[i])*kImmediateStride, lVertexBytes);
+				pDest += kImmediateStride;
 			}
-			if(vTris.empty()) return;
-			pVertices = &vTris[0];
-			lVertexNum = (int)vTris.size() / kImmediateStride;
+			lVertexNum = lQuadNum * 6;
 			aDrawType = eVertexBufferDrawType_Tri;
 		}
-
-		size_t lBytes = (size_t)lVertexNum * kImmediateStride * sizeof(float);
-		cVulkanRingAlloc ring = AllocRing(lBytes, 16);
-		memcpy(ring.mpData, pVertices, lBytes);
+		else
+		{
+			ring = AllocRing(lVertexNum * lVertexBytes, 16);
+			memcpy(ring.mpData, pVertices, lVertexNum * lVertexBytes);
+		}
 
 		unsigned int lStride = kImmediateStride * sizeof(float);
 		cVulkanVertexInput input;
@@ -2461,6 +2479,8 @@ namespace hpl {
 
 	void cLowLevelGraphicsVulkan::DrawTriangle(tVertexVec& avVtx)
 	{
+		assert(avVtx.size()==3);
+
 		ImmediateBegin();
 		for(int i=0; i<3; ++i)
 		{
@@ -2515,6 +2535,8 @@ namespace hpl {
 
 	void cLowLevelGraphicsVulkan::DrawQuad(const tVertexVec &avVtx)
 	{
+		assert(avVtx.size()==4);
+
 		ImmediateBegin();
 		for(int i=0; i<4; ++i)
 		{
@@ -2542,6 +2564,8 @@ namespace hpl {
 
 	void cLowLevelGraphicsVulkan::DrawQuad(const tVertexVec &avVtx, const cColor aCol)
 	{
+		assert(avVtx.size()==4);
+
 		mCurrentColor = aCol;
 		ImmediateBegin();
 		for(int i=0; i<4; ++i)
@@ -2554,6 +2578,8 @@ namespace hpl {
 
 	void cLowLevelGraphicsVulkan::DrawQuad(const tVertexVec &avVtx,const float afZ)
 	{
+		assert(avVtx.size()==4);
+
 		ImmediateBegin();
 		for(int i=0; i<4; ++i)
 		{
@@ -2566,6 +2592,8 @@ namespace hpl {
 
 	void cLowLevelGraphicsVulkan::DrawQuad(const tVertexVec &avVtx,const float afZ,const cColor &aCol)
 	{
+		assert(avVtx.size()==4);
+
 		mCurrentColor = aCol;
 		ImmediateBegin();
 		for(int i=0; i<4; ++i)
@@ -2621,47 +2649,43 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	static void AddCircles(cLowLevelGraphicsVulkan *apGfx, const cVector3f& avPos, float afRadius, int alAxis, std::vector<cVector3f>& avOut)
+	void cLowLevelGraphicsVulkan::ImmediateCircle(const cVector3f& avPos, float afRadius, int alAxis)
 	{
 		int lSegments = 32;
 		float fAngleStep = k2Pif /(float)lSegments;
 		for(float a=0; a< k2Pif; a+= fAngleStep)
+		for(int i=0; i<2; ++i)
 		{
-			float a2 = a + fAngleStep;
-			if(alAxis==0)
-			{
-				avOut.push_back(cVector3f(avPos.x, avPos.y + sin(a)*afRadius, avPos.z + cos(a)*afRadius));
-				avOut.push_back(cVector3f(avPos.x, avPos.y + sin(a2)*afRadius, avPos.z + cos(a2)*afRadius));
-			}
-			else if(alAxis==1)
-			{
-				avOut.push_back(cVector3f(avPos.x + cos(a)*afRadius, avPos.y, avPos.z + sin(a)*afRadius));
-				avOut.push_back(cVector3f(avPos.x + cos(a2)*afRadius, avPos.y, avPos.z + sin(a2)*afRadius));
-			}
-			else
-			{
-				avOut.push_back(cVector3f(avPos.x + cos(a)*afRadius, avPos.y + sin(a)*afRadius, avPos.z));
-				avOut.push_back(cVector3f(avPos.x + cos(a2)*afRadius, avPos.y + sin(a2)*afRadius, avPos.z));
-			}
+			float fSin = sin(a + fAngleStep*(float)i)*afRadius;
+			float fCos = cos(a + fAngleStep*(float)i)*afRadius;
+
+			if(alAxis==0)		ImmediateVertex(cVector3f(avPos.x, avPos.y + fSin, avPos.z + fCos));
+			else if(alAxis==1)	ImmediateVertex(cVector3f(avPos.x + fCos, avPos.y, avPos.z + fSin));
+			else				ImmediateVertex(cVector3f(avPos.x + fCos, avPos.y + fSin, avPos.z));
 		}
 	}
 
 	void cLowLevelGraphicsVulkan::DrawSphere(const cVector3f& avPos, float afRadius, cColor aCol)
 	{
-		DrawSphere(avPos, afRadius, aCol, aCol, aCol);
+		mCurrentColor = aCol;
+		ImmediateBegin();
+		for(int axis=0; axis<3; ++axis) ImmediateCircle(avPos, afRadius, axis);
+		ImmediateEnd(eVertexBufferDrawType_Line);
 	}
 
 	void cLowLevelGraphicsVulkan::DrawSphere(const cVector3f& avPos, float afRadius, cColor aColX, cColor aColY, cColor aColZ)
 	{
-		cColor vCols[3] = { aColX, aColY, aColZ };
+		//Only this version changes state, same as in the OpenGL backend
+		SetTexture(0,NULL);
+		SetBlendActive(false);
+
 		ImmediateBegin();
-		for(int axis=0; axis<3; ++axis)
-		{
-			std::vector<cVector3f> vPoints;
-			AddCircles(this, avPos, afRadius, axis, vPoints);
-			mCurrentColor = vCols[axis];
-			for(size_t i=0; i<vPoints.size(); ++i) ImmediateVertex(vPoints[i]);
-		}
+		mCurrentColor = aColX;
+		ImmediateCircle(avPos, afRadius, 0);
+		mCurrentColor = aColY;
+		ImmediateCircle(avPos, afRadius, 1);
+		mCurrentColor = aColZ;
+		ImmediateCircle(avPos, afRadius, 2);
 		ImmediateEnd(eVertexBufferDrawType_Line);
 	}
 
@@ -2699,26 +2723,29 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cLowLevelGraphicsVulkan::AddVertexToBatch(const cVertex *apVtx)
+	void cLowLevelGraphicsVulkan::AddBatchVertex(const cVector3f& avPos, const cColor& aColor, const cVector3f& avTex, const cVector3f *apNormal)
 	{
 		if(mlVertexCount + mlBatchStride > mlBatchStride * mlBatchArraySize) return;
+
 		float *pV = &mpVertexArray[mlVertexCount];
-		pV[0] = apVtx->pos.x; pV[1] = apVtx->pos.y; pV[2] = apVtx->pos.z;
-		pV[3] = apVtx->col.r; pV[4] = apVtx->col.g; pV[5] = apVtx->col.b; pV[6] = apVtx->col.a;
-		pV[7] = apVtx->tex.x; pV[8] = apVtx->tex.y; pV[9] = apVtx->tex.z;
-		pV[10] = apVtx->norm.x; pV[11] = apVtx->norm.y; pV[12] = apVtx->norm.z;
+		pV[0] = avPos.x;	pV[1] = avPos.y;	pV[2] = avPos.z;
+		pV[3] = aColor.r;	pV[4] = aColor.g;	pV[5] = aColor.b;	pV[6] = aColor.a;
+		pV[7] = avTex.x;	pV[8] = avTex.y;	pV[9] = avTex.z;
+		if(apNormal)
+		{
+			pV[10] = apNormal->x;	pV[11] = apNormal->y;	pV[12] = apNormal->z;
+		}
 		mlVertexCount += mlBatchStride;
+	}
+
+	void cLowLevelGraphicsVulkan::AddVertexToBatch(const cVertex *apVtx)
+	{
+		AddBatchVertex(apVtx->pos, apVtx->col, apVtx->tex, &apVtx->norm);
 	}
 
 	void cLowLevelGraphicsVulkan::AddVertexToBatch(const cVertex *apVtx, const cVector3f* avTransform)
 	{
-		if(mlVertexCount + mlBatchStride > mlBatchStride * mlBatchArraySize) return;
-		float *pV = &mpVertexArray[mlVertexCount];
-		pV[0] = apVtx->pos.x+avTransform->x; pV[1] = apVtx->pos.y+avTransform->y; pV[2] = apVtx->pos.z+avTransform->z;
-		pV[3] = apVtx->col.r; pV[4] = apVtx->col.g; pV[5] = apVtx->col.b; pV[6] = apVtx->col.a;
-		pV[7] = apVtx->tex.x; pV[8] = apVtx->tex.y; pV[9] = apVtx->tex.z;
-		pV[10] = apVtx->norm.x; pV[11] = apVtx->norm.y; pV[12] = apVtx->norm.z;
-		mlVertexCount += mlBatchStride;
+		AddBatchVertex(apVtx->pos + *avTransform, apVtx->col, apVtx->tex, &apVtx->norm);
 	}
 
 	void cLowLevelGraphicsVulkan::AddVertexToBatch(const cVertex *apVtx, const cMatrixf* aMtx)
@@ -2729,22 +2756,12 @@ namespace hpl {
 	void cLowLevelGraphicsVulkan::AddVertexToBatch_Size2D(const cVertex *apVtx, const cVector3f* avTransform,
 														const cColor* apCol,const float& mfW, const float& mfH)
 	{
-		if(mlVertexCount + mlBatchStride > mlBatchStride * mlBatchArraySize) return;
-		float *pV = &mpVertexArray[mlVertexCount];
-		pV[0] = avTransform->x + mfW; pV[1] = avTransform->y + mfH; pV[2] = avTransform->z;
-		pV[3] = apCol->r; pV[4] = apCol->g; pV[5] = apCol->b; pV[6] = apCol->a;
-		pV[7] = apVtx->tex.x; pV[8] = apVtx->tex.y; pV[9] = apVtx->tex.z;
-		mlVertexCount += mlBatchStride;
+		AddBatchVertex(cVector3f(avTransform->x + mfW, avTransform->y + mfH, avTransform->z), *apCol, apVtx->tex, NULL);
 	}
 
 	void cLowLevelGraphicsVulkan::AddVertexToBatch_Raw(const cVector3f& avPos, const cColor &aColor, const cVector3f& avTex)
 	{
-		if(mlVertexCount + mlBatchStride > mlBatchStride * mlBatchArraySize) return;
-		float *pV = &mpVertexArray[mlVertexCount];
-		pV[0] = avPos.x; pV[1] = avPos.y; pV[2] = avPos.z;
-		pV[3] = aColor.r; pV[4] = aColor.g; pV[5] = aColor.b; pV[6] = aColor.a;
-		pV[7] = avTex.x; pV[8] = avTex.y; pV[9] = avTex.z;
-		mlVertexCount += mlBatchStride;
+		AddBatchVertex(avPos, aColor, avTex, NULL);
 	}
 
 	void cLowLevelGraphicsVulkan::AddIndexToBatch(int alIndex)
@@ -2768,46 +2785,28 @@ namespace hpl {
 	{
 		if(mlIndexCount > 0 && mlVertexCount > 0)
 		{
-			std::vector<unsigned int> vQuadIndices;
-			const unsigned int *pIndices = mpIndexArray;
-			unsigned int lIndexNum = mlIndexCount;
-			if(aDrawType == eVertexBufferDrawType_Quad)
+			int lIndexNum;
+			cVulkanRingAlloc indices = AllocIndices(mpIndexArray, mlIndexCount, &aDrawType, &lIndexNum);
+			cVulkanRingAlloc vertices = AllocRing(mlVertexCount*sizeof(float), 16);
+			memcpy(vertices.mpData, mpVertexArray, mlVertexCount*sizeof(float));
+
+			//All texture units use the same coords, like in the OpenGL backend
+			static const tVtxBatchFlag vTexFlags[3] = { eVtxBatchFlag_Texture0, eVtxBatchFlag_Texture1, eVtxBatchFlag_Texture2 };
+
+			unsigned int lStride = mlBatchStride*sizeof(float);
+			cVulkanVertexInput input;
+			if(aTypeFlags & eVtxBatchFlag_Position)	input.Set(kVulkanAttrib_Position, vertices.mBuffer, vertices.mlOffset, lStride, VK_FORMAT_R32G32B32_SFLOAT);
+			if(aTypeFlags & eVtxBatchFlag_Color0)	input.Set(kVulkanAttrib_Color0, vertices.mBuffer, vertices.mlOffset + 12, lStride, VK_FORMAT_R32G32B32A32_SFLOAT);
+			if(aTypeFlags & eVtxBatchFlag_Normal)	input.Set(kVulkanAttrib_Normal, vertices.mBuffer, vertices.mlOffset + 40, lStride, VK_FORMAT_R32G32B32_SFLOAT);
+			for(int i=0; i<3; ++i)
 			{
-				for(unsigned int i=0; i+3<mlIndexCount; i+=4)
-				{
-					vQuadIndices.push_back(mpIndexArray[i]); vQuadIndices.push_back(mpIndexArray[i+1]); vQuadIndices.push_back(mpIndexArray[i+2]);
-					vQuadIndices.push_back(mpIndexArray[i]); vQuadIndices.push_back(mpIndexArray[i+2]); vQuadIndices.push_back(mpIndexArray[i+3]);
-				}
-				pIndices = vQuadIndices.empty() ? NULL : &vQuadIndices[0];
-				lIndexNum = (unsigned int)vQuadIndices.size();
-				aDrawType = eVertexBufferDrawType_Tri;
+				if(aTypeFlags & vTexFlags[i]) input.Set(kVulkanAttrib_Texture0+i, vertices.mBuffer, vertices.mlOffset + 28, lStride, VK_FORMAT_R32G32B32_SFLOAT);
 			}
 
-			if(lIndexNum > 0)
-			{
-				cVulkanRingAlloc vertices = AllocRing(mlVertexCount*sizeof(float), 16);
-				memcpy(vertices.mpData, mpVertexArray, mlVertexCount*sizeof(float));
-				cVulkanRingAlloc indices = AllocRing(lIndexNum*sizeof(unsigned int), 4);
-				memcpy(indices.mpData, pIndices, lIndexNum*sizeof(unsigned int));
-
-				unsigned int lStride = mlBatchStride*sizeof(float);
-				cVulkanVertexInput input;
-				if(aTypeFlags & eVtxBatchFlag_Position)	input.Set(kVulkanAttrib_Position, vertices.mBuffer, vertices.mlOffset, lStride, VK_FORMAT_R32G32B32_SFLOAT);
-				if(aTypeFlags & eVtxBatchFlag_Color0)	input.Set(kVulkanAttrib_Color0, vertices.mBuffer, vertices.mlOffset + 12, lStride, VK_FORMAT_R32G32B32A32_SFLOAT);
-				if(aTypeFlags & eVtxBatchFlag_Normal)	input.Set(kVulkanAttrib_Normal, vertices.mBuffer, vertices.mlOffset + 40, lStride, VK_FORMAT_R32G32B32_SFLOAT);
-				if(aTypeFlags & eVtxBatchFlag_Texture0)	input.Set(kVulkanAttrib_Texture0, vertices.mBuffer, vertices.mlOffset + 28, lStride, VK_FORMAT_R32G32B32_SFLOAT);
-				if(aTypeFlags & eVtxBatchFlag_Texture1)	input.Set(kVulkanAttrib_Texture0+1, vertices.mBuffer, vertices.mlOffset + 28, lStride, VK_FORMAT_R32G32B32_SFLOAT);
-				if(aTypeFlags & eVtxBatchFlag_Texture2)	input.Set(kVulkanAttrib_Texture0+2, vertices.mBuffer, vertices.mlOffset + 28, lStride, VK_FORMAT_R32G32B32_SFLOAT);
-
-				Draw(input, aDrawType, indices.mBuffer, indices.mlOffset, lIndexNum);
-			}
+			Draw(input, aDrawType, indices.mBuffer, indices.mlOffset, (unsigned int)lIndexNum);
 		}
 
-		if(abAutoClear)
-		{
-			mlIndexCount = 0;
-			mlVertexCount = 0;
-		}
+		if(abAutoClear) ClearBatch();
 	}
 
 	void cLowLevelGraphicsVulkan::FlushTriBatch(tVtxBatchFlag aTypeFlags, bool abAutoClear)
@@ -2865,7 +2864,8 @@ namespace hpl {
 		if(mpCurrentProgram == apProgram) mpCurrentProgram = NULL;
 
 		//Its pipelines can not be used again
-		std::map<cVulkanPipelineKey, VkPipeline>::iterator it = m_mapPipelines.begin();
+		mLastPipeline = VK_NULL_HANDLE;
+		tVulkanPipelineMapIt it = m_mapPipelines.begin();
 		while(it != m_mapPipelines.end())
 		{
 			if(it->first.mlProgramId == apProgram->GetId())
@@ -2920,6 +2920,7 @@ namespace hpl {
 		vkCmdBeginQuery(mCurrentCmd, mvQueryPool[lIdx], *apSlot,
 						mDevice.GetOcclusionQueryPreciseSupported() ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
 		mlActiveQuery = *apSlot;
+		mbWorkRecorded = true;
 		return true;
 	}
 
@@ -2930,21 +2931,23 @@ namespace hpl {
 		mlActiveQuery = -1;
 	}
 
-	unsigned int cLowLevelGraphicsVulkan::GetQueryResult(int alSlot, unsigned int alFrameCount)
+	bool cLowLevelGraphicsVulkan::GetQueryResult(int alSlot, unsigned int alFrameCount, unsigned int *apSampleCount)
 	{
+		//If the pool was reused by a later frame or there is an error, count as visible
+		*apSampleCount = kVulkanQuerySamplesVisible;
+
 		for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
 		{
 			if(mvQueryPoolFrame[i] != alFrameCount) continue;
 
 			unsigned int lResult = 0;
-			VkResult result = vkGetQueryPoolResults(mDevice.GetDevice(), mvQueryPool[i], alSlot, 1, sizeof(lResult), &lResult,
-													sizeof(lResult), VK_QUERY_RESULT_WAIT_BIT);
-			if(result != VK_SUCCESS) return 1;
-			return lResult;
+			VkResult result = vkGetQueryPoolResults(mDevice.GetDevice(), mvQueryPool[i], alSlot, 1, sizeof(lResult), &lResult, sizeof(lResult), 0);
+			if(result == VK_NOT_READY) return false;
+			if(result == VK_SUCCESS) *apSampleCount = lResult;
+			break;
 		}
 
-		//The pool was reused by a later frame, count as visible
-		return 1;
+		return true;
 	}
 
 	//-----------------------------------------------------------------------

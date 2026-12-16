@@ -116,7 +116,7 @@ namespace hpl {
 			return false;
 		}
 
-		if(mModule) mpGfx->GetDevice()->DeferDelete(eVulkanDeferredType_ShaderModule, (unsigned long long)mModule);
+		mpGfx->GetDevice()->DeferDelete(eVulkanDeferredType_ShaderModule, (unsigned long long)mModule);
 		mModule = CreateModule(mpGfx->GetDevice()->GetDevice(), vSpirv);
 		return mModule != VK_NULL_HANDLE;
 	}
@@ -203,13 +203,13 @@ namespace hpl {
 					return false;
 				}
 
-				VkShaderModuleCreateInfo createInfo = {};
-				createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-				createInfo.codeSize = vSpirv.size()*4;
-				createInfo.pCode = &vSpirv[0];
-				if(mRelinkedVertexModule) mpGfx->GetDevice()->DeferDelete(eVulkanDeferredType_ShaderModule, (unsigned long long)mRelinkedVertexModule);
-				mRelinkedVertexModule = VK_NULL_HANDLE;
-				vkCreateShaderModule(mpGfx->GetDevice()->GetDevice(), &createInfo, NULL, &mRelinkedVertexModule);
+				mpGfx->GetDevice()->DeferDelete(eVulkanDeferredType_ShaderModule, (unsigned long long)mRelinkedVertexModule);
+				mRelinkedVertexModule = CreateModule(mpGfx->GetDevice()->GetDevice(), vSpirv);
+				if(mRelinkedVertexModule == VK_NULL_HANDLE)
+				{
+					Error("Failed to link GLSL program %s: could not create the shader module\n",msName.c_str());
+					return false;
+				}
 
 				mvModule[eGpuShaderType_Vertex] = mRelinkedVertexModule;
 				mvTranslation[eGpuShaderType_Vertex] = &mRelinkedVertexTranslation;
@@ -229,7 +229,7 @@ namespace hpl {
 			for(size_t i=0; i<pTrans->mvUniforms.size(); ++i)
 			{
 				const cVulkanUniformVar& var = pTrans->mvUniforms[i];
-				if(var.mbHasInit) WriteUniform((eGpuShaderType)stage, (int)i, var.mvInit, 16, false);
+				if(var.mbHasInit) WriteUniform((eGpuShaderType)stage, (int)i, var.mvInit, 16);
 			}
 			mvSamplerUnits[stage].assign(pTrans->mvSamplers.size(), 0);
 		}
@@ -388,7 +388,7 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cVulkanProgram::WriteUniform(eGpuShaderType aStage, int alUniform, const float *apValues, int alCount, bool abInt)
+	void cVulkanProgram::WriteUniform(eGpuShaderType aStage, int alUniform, const float *apValues, int alCount)
 	{
 		const cVulkanUniformVar& var = mvTranslation[aStage]->mvUniforms[alUniform];
 		unsigned char *pData = &mvUniformData[aStage][var.mlOffset];
@@ -454,7 +454,7 @@ namespace hpl {
 		{
 			if(var.mlUniform[stage] >= 0)
 			{
-				WriteUniform((eGpuShaderType)stage, var.mlUniform[stage], apValues, alCount, abInt);
+				WriteUniform((eGpuShaderType)stage, var.mlUniform[stage], apValues, alCount);
 			}
 			//An int set on a sampler is the texture unit
 			else if(var.mlSampler[stage] >= 0 && abInt)

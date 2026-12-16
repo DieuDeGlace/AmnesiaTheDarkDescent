@@ -33,8 +33,8 @@ namespace hpl {
 	//-----------------------------------------
 
 	/**
-	 * Uses a slot in the backend's per frame query pool. The engine waits for the result in the same
-	 * frame, so when the result is asked for before the commands were submitted, they are submitted then.
+	 * Uses a slot in the backend's per frame query pool. The engine polls FetchResults and does other work while
+	 * the result is not ready, so it never waits for the GPU.
 	 */
 	class cVulkanOcclusionQuery : public iOcclusionQuery
 	{
@@ -55,6 +55,7 @@ namespace hpl {
 		int mlSlot;
 		unsigned int mlFrameCount;		//Frame the slot belongs to
 		unsigned long long mlSubmitCount;	//Submit count at End, if equal now the commands are not submitted
+		int mlPollCount;				//Times the result was asked for before the commands were submitted
 		unsigned int mlLastSampleCount;
 	};
 

@@ -85,7 +85,7 @@ IF(WIN32)
 	set_target_properties(Amnesia AmnesiaDemo PROPERTIES WIN32_EXECUTABLE TRUE)
 ENDIF()
 
-IF(WIN32 AND HPL2_VULKAN)
+IF(WIN32 AND HPL2_VULKAN AND SHADERC_LIBRARY)
 	# The Vulkan backend compiles shaders at runtime with shaderc, ship its DLL next to the game.
 	get_filename_component(_shaderc_lib_dir "${SHADERC_LIBRARY}" DIRECTORY)
 	get_filename_component(_vulkan_root_dir "${_shaderc_lib_dir}" DIRECTORY)
@@ -96,6 +96,8 @@ IF(WIN32 AND HPL2_VULKAN)
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SHADERC_RUNTIME_DLL}" $<TARGET_FILE_DIR:Amnesia>
 			COMMENT "Copying shaderc_shared.dll"
 		)
+	else()
+		message(WARNING "shaderc_shared.dll not found, the Vulkan renderer will not start without it next to the game")
 	endif()
 ENDIF()
 

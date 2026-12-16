@@ -126,7 +126,7 @@ namespace hpl {
 	private:
 		bool FindVar(const tString& asName, cVulkanProgramVar *apVar);
 		bool SetValues(int alVarId, const float *apValues, int alCount, bool abInt);
-		void WriteUniform(eGpuShaderType aStage, int alUniform, const float *apValues, int alCount, bool abInt);
+		void WriteUniform(eGpuShaderType aStage, int alUniform, const float *apValues, int alCount);
 
 		cLowLevelGraphicsVulkan *mpGfx;
 		unsigned int mlId;

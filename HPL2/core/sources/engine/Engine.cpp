@@ -167,8 +167,8 @@ namespace hpl {
 
 		switch(aApi)
 		{
-			case eHplAPI_OpenGL: pGameSetup = hplNew(cSDLEngineSetup, (alHplModuleFlags, eHplAPI_OpenGL) ); break;
-			case eHplAPI_Vulkan: pGameSetup = hplNew(cSDLEngineSetup, (alHplModuleFlags, eHplAPI_Vulkan) ); break;
+			case eHplAPI_OpenGL:
+			case eHplAPI_Vulkan: pGameSetup = hplNew(cSDLEngineSetup, (alHplModuleFlags, aApi) ); break;
 		}
 
 		return hplNew( cEngine,  (pGameSetup,alHplModuleFlags, apVars) ); 

@@ -22,6 +22,10 @@
 
 namespace hpl {
 
+	//Polls of a query that is not submitted before it is submitted by force. The engine normally calls
+	//FlushRendering itself, submitting on the first poll would give a submit for every single query.
+	#define kMaxPollsBeforeSubmit 16
+
 	//////////////////////////////////////////////////////////////////////////
 	// CONSTRUCTORS
 	//////////////////////////////////////////////////////////////////////////
@@ -36,6 +40,7 @@ namespace hpl {
 		mlSlot = -1;
 		mlFrameCount = 0;
 		mlSubmitCount = 0;
+		mlPollCount = 0;
 		mlLastSampleCount = 0;
 	}
 
@@ -54,6 +59,7 @@ namespace hpl {
 	void cVulkanOcclusionQuery::Begin()
 	{
 		mbResultsAreFetched = false;
+		mlPollCount = 0;
 		mbActive = mpGfx->BeginQuery(&mlSlot, &mlFrameCount);
 	}
 
@@ -73,18 +79,21 @@ namespace hpl {
 		//No slot (pool full), count it as visible
 		if(mbActive==false)
 		{
-			mlLastSampleCount = 1;
+			mlLastSampleCount = kVulkanQuerySamplesVisible;
 			mbResultsAreFetched = true;
 			return true;
 		}
 
-		//The commands have to reach the GPU before the result can come back
+		//The commands have to reach the GPU before there can be a result
 		if(mlSubmitCount == mpGfx->GetDevice()->GetSubmitCount())
 		{
-			mpGfx->FlushAndWait();
+			++mlPollCount;
+			if(mlPollCount < kMaxPollsBeforeSubmit) return false;
+			mpGfx->FlushRendering();
 		}
 
-		mlLastSampleCount = mpGfx->GetQueryResult(mlSlot, mlFrameCount);
+		if(mpGfx->GetQueryResult(mlSlot, mlFrameCount, &mlLastSampleCount)==false) return false;
+
 		mbResultsAreFetched = true;
 		mbActive = false;
 		return true;
@@ -98,4 +107,5 @@ namespace hpl {
 	}
 
 	//-----------------------------------------------------------------------
+
 }

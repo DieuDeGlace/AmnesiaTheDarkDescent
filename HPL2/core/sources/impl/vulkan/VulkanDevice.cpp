@@ -241,14 +241,10 @@ namespace hpl {
 		RunDeletes(frame);
 
 		vkResetCommandPool(mDevice, frame.mCommandPool, 0);
-
-		VkCommandBufferBeginInfo beginInfo = {};
-		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-		beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-		vkBeginCommandBuffer(frame.mCommandBuffer, &beginInfo);
+		frame.mlCommandBufferNum = 0;
 
 		mbFrameStarted = true;
-		return frame.mCommandBuffer;
+		return BeginNextCommandBuffer(frame);
 	}
 
 	//-----------------------------------------------------------------------
@@ -258,34 +254,7 @@ namespace hpl {
 		if(mbFrameStarted==false) return;
 
 		cVulkanFrame& frame = mvFrames[mlFrameIndex];
-		vkEndCommandBuffer(frame.mCommandBuffer);
-
-		VkCommandBufferSubmitInfo cmdInfo = {};
-		cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
-		cmdInfo.commandBuffer = frame.mCommandBuffer;
-
-		VkSemaphoreSubmitInfo waitInfo = {};
-		waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-		waitInfo.semaphore = aWaitSemaphore;
-		waitInfo.stageMask = aWaitStage;
-
-		VkSemaphoreSubmitInfo signalInfo = {};
-		signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-		signalInfo.semaphore = aSignalSemaphore;
-		signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-
-		VkSubmitInfo2 submitInfo = {};
-		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
-		submitInfo.commandBufferInfoCount = 1;
-		submitInfo.pCommandBufferInfos = &cmdInfo;
-		submitInfo.waitSemaphoreInfoCount = aWaitSemaphore ? 1 : 0;
-		submitInfo.pWaitSemaphoreInfos = &waitInfo;
-		submitInfo.signalSemaphoreInfoCount = aSignalSemaphore ? 1 : 0;
-		submitInfo.pSignalSemaphoreInfos = &signalInfo;
-
-		VkResult result = vkQueueSubmit2(mQueue, 1, &submitInfo, frame.mFence);
-		if(result != VK_SUCCESS) Error("Vulkan frame submit failed (error %d)\n", result);
-		++mlSubmitCount;
+		SubmitCommandBuffer(frame, frame.mFence, aWaitSemaphore, aWaitStage, aSignalSemaphore);
 
 		mbFrameStarted = false;
 		mlFrameIndex = (mlFrameIndex + 1) % kVulkanMaxFramesInFlight;
@@ -294,29 +263,67 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	VkCommandBuffer cVulkanDevice::FlushFrame()
+	VkCommandBuffer cVulkanDevice::SubmitFramePart()
 	{
-		cVulkanFrame& frame = mvFrames[mlFrameIndex];
 		if(mbFrameStarted==false) return BeginFrame();
 
-		vkEndCommandBuffer(frame.mCommandBuffer);
+		//No fence, the one signaled at the end of the frame covers all submits before it
+		cVulkanFrame& frame = mvFrames[mlFrameIndex];
+		SubmitCommandBuffer(frame, VK_NULL_HANDLE);
 
-		VkCommandBufferSubmitInfo cmdInfo = {};
-		cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
-		cmdInfo.commandBuffer = frame.mCommandBuffer;
+		return BeginNextCommandBuffer(frame);
+	}
 
-		VkSubmitInfo2 submitInfo = {};
-		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
-		submitInfo.commandBufferInfoCount = 1;
-		submitInfo.pCommandBufferInfos = &cmdInfo;
+	//-----------------------------------------------------------------------
 
-		VkResult result = vkQueueSubmit2(mQueue, 1, &submitInfo, frame.mFence);
-		if(result != VK_SUCCESS) Error("Vulkan frame flush failed (error %d)\n", result);
-		++mlSubmitCount;
+	VkCommandBuffer cVulkanDevice::FlushFrame()
+	{
+		if(mbFrameStarted==false) return BeginFrame();
+
+		cVulkanFrame& frame = mvFrames[mlFrameIndex];
+		SubmitCommandBuffer(frame, frame.mFence);
 
 		//BeginFrame waits for the fence, so the GPU is idle for this frame when it returns
 		mbFrameStarted = false;
 		return BeginFrame();
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanDevice::CreateMappedBuffer(	VkDeviceSize alSize, VkBufferUsageFlags aUsage, bool abReadBack,
+											VkBuffer *apBuffer, void **apAllocation, void **apData)
+	{
+		VkBufferCreateInfo bufferInfo = {};
+		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bufferInfo.size = alSize;
+		bufferInfo.usage = aUsage;
+
+		VmaAllocationCreateInfo allocInfo = {};
+		allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+		allocInfo.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+		allocInfo.flags |= abReadBack ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT : VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+		allocInfo.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+
+		VmaAllocation allocation = NULL;
+		VmaAllocationInfo mappedInfo;
+		VkResult result = vmaCreateBuffer(mAllocator, &bufferInfo, &allocInfo, apBuffer, &allocation, &mappedInfo);
+		if(result != VK_SUCCESS)
+		{
+			Error("Could not create Vulkan buffer of %d bytes (error %d)\n", (int)alSize, result);
+			*apBuffer = VK_NULL_HANDLE;
+			*apAllocation = NULL;
+			*apData = NULL;
+			return false;
+		}
+
+		*apAllocation = allocation;
+		*apData = mappedInfo.pMappedData;
+		return true;
+	}
+
+	void cVulkanDevice::DestroyBuffer(VkBuffer aBuffer, void *apAllocation)
+	{
+		if(aBuffer) vmaDestroyBuffer(mAllocator, aBuffer, (VmaAllocation)apAllocation);
 	}
 
 	//-----------------------------------------------------------------------
@@ -369,7 +376,8 @@ namespace hpl {
 		for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
 		{
 			mvFrames[i].mCommandPool = VK_NULL_HANDLE;
-			mvFrames[i].mCommandBuffer = VK_NULL_HANDLE;
+			mvFrames[i].mvCommandBuffers.clear();
+			mvFrames[i].mlCommandBufferNum = 0;
 			mvFrames[i].mFence = VK_NULL_HANDLE;
 			mvFrames[i].mImageAvailable = VK_NULL_HANDLE;
 			mvFrames[i].mRenderFinished = VK_NULL_HANDLE;
@@ -463,6 +471,25 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	void cVulkanDevice::AddFullBarrier(VkCommandBuffer aCmd)
+	{
+		VkMemoryBarrier2 barrier = {};
+		barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+		barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+		barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT;	//Host for readbacks
+		barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+
+		VkDependencyInfo depInfo = {};
+		depInfo.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+		depInfo.memoryBarrierCount = 1;
+		depInfo.pMemoryBarriers = &barrier;
+
+		vkCmdPipelineBarrier2(aCmd, &depInfo);
+	}
+
+	//-----------------------------------------------------------------------
+
 	//////////////////////////////////////////////////////////////////////////
 	// PRIVATE METHODS
 	//////////////////////////////////////////////////////////////////////////
@@ -491,13 +518,17 @@ namespace hpl {
 			if(props.apiVersion < VK_API_VERSION_1_3) continue;
 
 			//Features the backend needs
+			VkPhysicalDeviceVulkan12Features features12 = {};
+			features12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
 			VkPhysicalDeviceVulkan13Features features13 = {};
 			features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+			features13.pNext = &features12;
 			VkPhysicalDeviceFeatures2 features = {};
 			features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 			features.pNext = &features13;
 			vkGetPhysicalDeviceFeatures2(vDevices[i], &features);
 			if(features13.dynamicRendering==VK_FALSE || features13.synchronization2==VK_FALSE) continue;
+			if(features13.shaderDemoteToHelperInvocation==VK_FALSE || features12.hostQueryReset==VK_FALSE) continue;
 			if(features.features.textureCompressionBC==VK_FALSE || features.features.shaderClipDistance==VK_FALSE) continue;
 
 			//Push descriptors are used for all texture and uniform bindings
@@ -568,11 +599,16 @@ namespace hpl {
 
 		////////////////////////////
 		// Features
+		VkPhysicalDeviceVulkan12Features features12 = {};
+		features12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+		features12.hostQueryReset = VK_TRUE;	//Occlusion queries are reset by the CPU
+
 		VkPhysicalDeviceVulkan13Features features13 = {};
 		features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+		features13.pNext = &features12;
 		features13.dynamicRendering = VK_TRUE;
 		features13.synchronization2 = VK_TRUE;
-		features13.shaderDemoteToHelperInvocation = VK_TRUE;
+		features13.shaderDemoteToHelperInvocation = VK_TRUE;	//What discard is compiled to
 
 		VkPhysicalDeviceFeatures supported;
 		vkGetPhysicalDeviceFeatures(mPhysicalDevice, &supported);
@@ -637,14 +673,6 @@ namespace hpl {
 			cVulkanFrame& frame = mvFrames[i];
 
 			if(vkCreateCommandPool(mDevice, &poolInfo, NULL, &frame.mCommandPool) != VK_SUCCESS) return false;
-
-			VkCommandBufferAllocateInfo allocInfo = {};
-			allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-			allocInfo.commandPool = frame.mCommandPool;
-			allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-			allocInfo.commandBufferCount = 1;
-			if(vkAllocateCommandBuffers(mDevice, &allocInfo, &frame.mCommandBuffer) != VK_SUCCESS) return false;
-
 			if(vkCreateFence(mDevice, &fenceInfo, NULL, &frame.mFence) != VK_SUCCESS) return false;
 			if(vkCreateSemaphore(mDevice, &semaphoreInfo, NULL, &frame.mImageAvailable) != VK_SUCCESS) return false;
 			if(vkCreateSemaphore(mDevice, &semaphoreInfo, NULL, &frame.mRenderFinished) != VK_SUCCESS) return false;
@@ -655,6 +683,71 @@ namespace hpl {
 		if(vkCreateCommandPool(mDevice, &poolInfo, NULL, &mUploadCommandPool) != VK_SUCCESS) return false;
 
 		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	VkCommandBuffer cVulkanDevice::BeginNextCommandBuffer(cVulkanFrame& aFrame)
+	{
+		if(aFrame.mlCommandBufferNum >= (int)aFrame.mvCommandBuffers.size())
+		{
+			VkCommandBufferAllocateInfo allocInfo = {};
+			allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+			allocInfo.commandPool = aFrame.mCommandPool;
+			allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+			allocInfo.commandBufferCount = 1;
+
+			VkCommandBuffer newBuffer = VK_NULL_HANDLE;
+			VkResult result = vkAllocateCommandBuffers(mDevice, &allocInfo, &newBuffer);
+			if(result != VK_SUCCESS) FatalError("Could not allocate Vulkan command buffer (error %d)\n", result);
+			aFrame.mvCommandBuffers.push_back(newBuffer);
+		}
+
+		VkCommandBuffer cmd = aFrame.mvCommandBuffers[aFrame.mlCommandBufferNum];
+		++aFrame.mlCommandBufferNum;
+
+		VkCommandBufferBeginInfo beginInfo = {};
+		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+		beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+		vkBeginCommandBuffer(cmd, &beginInfo);
+
+		return cmd;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanDevice::SubmitCommandBuffer(cVulkanFrame& aFrame, VkFence aFence, VkSemaphore aWaitSemaphore,
+											VkPipelineStageFlags2 aWaitStage, VkSemaphore aSignalSemaphore)
+	{
+		VkCommandBuffer cmd = aFrame.mvCommandBuffers[aFrame.mlCommandBufferNum-1];
+		vkEndCommandBuffer(cmd);
+
+		VkCommandBufferSubmitInfo cmdInfo = {};
+		cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+		cmdInfo.commandBuffer = cmd;
+
+		VkSemaphoreSubmitInfo waitInfo = {};
+		waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+		waitInfo.semaphore = aWaitSemaphore;
+		waitInfo.stageMask = aWaitStage;
+
+		VkSemaphoreSubmitInfo signalInfo = {};
+		signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+		signalInfo.semaphore = aSignalSemaphore;
+		signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+
+		VkSubmitInfo2 submitInfo = {};
+		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+		submitInfo.commandBufferInfoCount = 1;
+		submitInfo.pCommandBufferInfos = &cmdInfo;
+		submitInfo.waitSemaphoreInfoCount = aWaitSemaphore ? 1 : 0;
+		submitInfo.pWaitSemaphoreInfos = &waitInfo;
+		submitInfo.signalSemaphoreInfoCount = aSignalSemaphore ? 1 : 0;
+		submitInfo.pSignalSemaphoreInfos = &signalInfo;
+
+		VkResult result = vkQueueSubmit2(mQueue, 1, &submitInfo, aFence);
+		if(result != VK_SUCCESS) Error("Vulkan submit failed (error %d)\n", result);
+		++mlSubmitCount;
 	}
 
 	//-----------------------------------------------------------------------

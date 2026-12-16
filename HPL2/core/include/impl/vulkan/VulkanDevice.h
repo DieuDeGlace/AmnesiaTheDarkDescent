@@ -70,7 +70,8 @@ namespace hpl {
 	{
 	public:
 		VkCommandPool mCommandPool;
-		VkCommandBuffer mCommandBuffer;
+		std::vector<VkCommandBuffer> mvCommandBuffers;	//One for each submit in the frame, reused the next time around
+		int mlCommandBufferNum;							//Number of them used so far
 		VkFence mFence;					//Signaled when the GPU is done with this frame
 		VkSemaphore mImageAvailable;	//Swap chain image acquired
 		VkSemaphore mRenderFinished;	//Rendering done, ok to present
@@ -131,8 +132,12 @@ namespace hpl {
 		PFN_vkCmdPushDescriptorSetKHR GetCmdPushDescriptorSet(){ return mpCmdPushDescriptorSet;}
 
 		/**
-		 * Submits the commands recorded so far in this frame and waits for them, then starts recording
-		 * again in the same command buffer. Used when the CPU needs results mid frame (occlusion queries, readbacks).
+		 * Submits the commands recorded so far in this frame without waiting, so the GPU can start on them.
+		 * Returns the command buffer to continue recording into.
+		 */
+		VkCommandBuffer SubmitFramePart();
+		/**
+		 * Same as SubmitFramePart, but waits until the GPU is done. Used when the CPU needs results mid frame (readbacks).
 		 */
 		VkCommandBuffer FlushFrame();
 		bool IsFrameStarted(){ return mbFrameStarted;}
@@ -140,6 +145,17 @@ namespace hpl {
 		 * Incremented each time commands are submitted (frame end or flush). Used to know if recorded work has reached the GPU.
 		 */
 		unsigned long long GetSubmitCount(){ return mlSubmitCount;}
+
+		/**
+		 * Creates a buffer the CPU can access directly (always mapped, no flushing needed).
+		 * \param abReadBack if the CPU reads from it, else it is only written to.
+		 */
+		bool CreateMappedBuffer(VkDeviceSize alSize, VkBufferUsageFlags aUsage, bool abReadBack,
+								VkBuffer *apBuffer, void **apAllocation, void **apData);
+		/**
+		 * Destroys a buffer right away, the GPU must be done with it.
+		 */
+		void DestroyBuffer(VkBuffer aBuffer, void *apAllocation);
 
 		/**
 		 * Destroys an object once the GPU can no longer be using it.
@@ -153,11 +169,18 @@ namespace hpl {
 									VkImageLayout aOldLayout, VkImageLayout aNewLayout,
 									VkPipelineStageFlags2 aSrcStage, VkAccessFlags2 aSrcAccess,
 									VkPipelineStageFlags2 aDstStage, VkAccessFlags2 aDstAccess);
+		/**
+		 * Makes all writes before this visible to everything after. Not allowed while rendering.
+		 */
+		static void AddFullBarrier(VkCommandBuffer aCmd);
 
 	private:
 		bool PickPhysicalDevice(VkSurfaceKHR aSurface);
 		bool CreateDevice(bool abPresent);
 		bool CreateFrames();
+		VkCommandBuffer BeginNextCommandBuffer(cVulkanFrame& aFrame);
+		void SubmitCommandBuffer(cVulkanFrame& aFrame, VkFence aFence, VkSemaphore aWaitSemaphore=VK_NULL_HANDLE,
+								 VkPipelineStageFlags2 aWaitStage=0, VkSemaphore aSignalSemaphore=VK_NULL_HANDLE);
 		void RunDeletes(cVulkanFrame& aFrame);
 		void ClearFrames();
 

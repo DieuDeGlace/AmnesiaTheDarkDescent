@@ -21,8 +21,7 @@
 #include "impl/vulkan/LowLevelGraphicsVulkan.h"
 
 #include "system/LowLevelSystem.h"
-
-#include <vma/vk_mem_alloc.h>
+#include "math/Math.h"
 
 #include <cstring>
 
@@ -89,9 +88,9 @@ namespace hpl {
 		mpGfx = apGfx;
 		mBuffer = VK_NULL_HANDLE;
 		mpAlloc = NULL;
+		mlBaseOffset = 0;
 		mlIndexOffset = 0;
-		mlRingFrame = (unsigned long long)-1;
-		mlRingGeneration = (unsigned long long)-1;
+		mlRingGeneration = 0;
 		mbCompiled = false;
 	}
 
@@ -120,7 +119,7 @@ namespace hpl {
 		else
 		{
 			//Written to the ring when drawn
-			mlRingFrame = (unsigned long long)-1;
+			mlRingGeneration = 0;
 		}
 	}
 
@@ -131,12 +130,9 @@ namespace hpl {
 		if(mbCompiled==false) return;
 
 		eVertexBufferDrawType drawType = aDrawType == eVertexBufferDrawType_LastEnum ? mDrawType : aDrawType;
-		int lCount = mlElementNum;
-		if(mlElementNum<0) lCount = GetIndexNum();
+		int lCount = GetIndexNum();
+		if(mlElementNum >= 0) lCount = cMath::Min(lCount, mlElementNum);
 		if(lCount <= 0) return;
-
-		cVulkanVertexInput input;
-		GetVertexInput(&input);
 
 		//Quads and line loops have no Vulkan topology, their indices are rebuilt
 		if(drawType == eVertexBufferDrawType_Quad || drawType == eVertexBufferDrawType_LineLoop)
@@ -145,7 +141,10 @@ namespace hpl {
 			return;
 		}
 
-		mpGfx->Draw(input, drawType, mBuffer, mlIndexOffset, (unsigned int)lCount);
+		cVulkanVertexInput input;
+		GetVertexInput(&input);
+
+		mpGfx->Draw(input, drawType, mBuffer, mlBaseOffset + mlIndexOffset, (unsigned int)lCount);
 	}
 
 	//-----------------------------------------------------------------------
@@ -159,36 +158,10 @@ namespace hpl {
 		cVulkanVertexInput input;
 		GetVertexInput(&input);
 
-		//Indices from the CPU, put in the ring (converted for quads and line loops)
-		std::vector<unsigned int> vConverted;
-		const unsigned int *pIndices = apIndices;
-		int lCount = alCount;
-		if(drawType == eVertexBufferDrawType_Quad)
-		{
-			for(int i=0; i+3<alCount; i+=4)
-			{
-				vConverted.push_back(apIndices[i]); vConverted.push_back(apIndices[i+1]); vConverted.push_back(apIndices[i+2]);
-				vConverted.push_back(apIndices[i]); vConverted.push_back(apIndices[i+2]); vConverted.push_back(apIndices[i+3]);
-			}
-			drawType = eVertexBufferDrawType_Tri;
-		}
-		else if(drawType == eVertexBufferDrawType_LineLoop)
-		{
-			vConverted.assign(apIndices, apIndices + alCount);
-			vConverted.push_back(apIndices[0]);
-			drawType = eVertexBufferDrawType_LineStrip;
-		}
-		if(vConverted.empty()==false)
-		{
-			pIndices = &vConverted[0];
-			lCount = (int)vConverted.size();
-		}
-		if(lCount <= 0) return;
+		int lIndexNum;
+		cVulkanRingAlloc indices = mpGfx->AllocIndices(apIndices, alCount, &drawType, &lIndexNum);
 
-		cVulkanRingAlloc ring = mpGfx->AllocRing(lCount*sizeof(unsigned int), 4);
-		memcpy(ring.mpData, pIndices, lCount*sizeof(unsigned int));
-
-		mpGfx->Draw(input, drawType, ring.mBuffer, ring.mlOffset, (unsigned int)lCount);
+		mpGfx->Draw(input, drawType, indices.mBuffer, indices.mlOffset, (unsigned int)lIndexNum);
 	}
 
 	//-----------------------------------------------------------------------
@@ -214,7 +187,7 @@ namespace hpl {
 	{
 		mbCompiled = true;
 		if(IsStatic()) UploadStatic();
-		else mlRingFrame = (unsigned long long)-1;
+		else mlRingGeneration = 0;
 	}
 
 	//-----------------------------------------------------------------------
@@ -228,14 +201,10 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cVulkanVertexBuffer::UploadStatic()
+	VkDeviceSize cVulkanVertexBuffer::UpdateLayout()
 	{
-		DestroyStatic();
-
-		////////////////////////////
-		// Layout: each element array, then the indices
-		mvElementOffset.resize(mvElementArrays.size());
 		VkDeviceSize lSize = 0;
+		mvElementOffset.resize(mvElementArrays.size());
 		for(size_t i=0; i<mvElementArrays.size(); ++i)
 		{
 			cVtxBufferGLElementArray *pElement = mvElementArrays[i];
@@ -245,74 +214,47 @@ namespace hpl {
 		}
 		mlIndexOffset = lSize;
 		lSize += (VkDeviceSize)mvIndexArray.size() * sizeof(unsigned int);
-		if(lSize == 0) lSize = 16;
 
-		////////////////////////////
-		// Host visible device memory, written directly
-		VkBufferCreateInfo bufferInfo = {};
-		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-		bufferInfo.size = lSize;
-		bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+		return lSize > 0 ? lSize : 16;
+	}
 
-		VmaAllocationCreateInfo allocInfo = {};
-		allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-		allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-
-		VmaAllocation alloc = NULL;
-		VmaAllocationInfo mapped;
-		if(vmaCreateBuffer(mpGfx->GetDevice()->GetAllocator(), &bufferInfo, &allocInfo, &mBuffer, &alloc, &mapped) != VK_SUCCESS)
-		{
-			Error("Could not create Vulkan vertex buffer (%d bytes)\n", (int)lSize);
-			mBuffer = VK_NULL_HANDLE;
-			return;
-		}
-		mpAlloc = alloc;
-
-		unsigned char *pData = (unsigned char*)mapped.pMappedData;
+	void cVulkanVertexBuffer::CopyData(void *apDest)
+	{
+		unsigned char *pDest = (unsigned char*)apDest;
 		for(size_t i=0; i<mvElementArrays.size(); ++i)
 		{
 			cVtxBufferGLElementArray *pElement = mvElementArrays[i];
 			size_t lBytes = pElement->Size() * GetVertexFormatByteSize(pElement->mFormat);
-			if(lBytes) memcpy(pData + mvElementOffset[i], pElement->GetArrayPtr(), lBytes);
+			if(lBytes) memcpy(pDest + mvElementOffset[i], pElement->GetArrayPtr(), lBytes);
 		}
 		if(mvIndexArray.empty()==false)
-			memcpy(pData + mlIndexOffset, &mvIndexArray[0], mvIndexArray.size()*sizeof(unsigned int));
+		{
+			memcpy(pDest + mlIndexOffset, &mvIndexArray[0], mvIndexArray.size()*sizeof(unsigned int));
+		}
+	}
 
-		vmaFlushAllocation(mpGfx->GetDevice()->GetAllocator(), alloc, 0, VK_WHOLE_SIZE);
+	//-----------------------------------------------------------------------
+
+	void cVulkanVertexBuffer::UploadStatic()
+	{
+		DestroyStatic();
+
+		void *pData;
+		VkBufferUsageFlags usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+		if(mpGfx->GetDevice()->CreateMappedBuffer(UpdateLayout(), usage, false, &mBuffer, &mpAlloc, &pData)==false) return;
+
+		CopyData(pData);
 	}
 
 	//-----------------------------------------------------------------------
 
 	void cVulkanVertexBuffer::UploadToRing()
 	{
-		VkDeviceSize lSize = 0;
-		mvElementOffset.resize(mvElementArrays.size());
-		for(size_t i=0; i<mvElementArrays.size(); ++i)
-		{
-			cVtxBufferGLElementArray *pElement = mvElementArrays[i];
-			mvElementOffset[i] = lSize;
-			lSize += (VkDeviceSize)pElement->Size() * GetVertexFormatByteSize(pElement->mFormat);
-			lSize = (lSize + 15) & ~(VkDeviceSize)15;
-		}
-		VkDeviceSize lIndexOffset = lSize;
-		lSize += (VkDeviceSize)mvIndexArray.size() * sizeof(unsigned int);
-		if(lSize == 0) lSize = 16;
-
-		cVulkanRingAlloc ring = mpGfx->AllocRing(lSize, 16);
-		unsigned char *pData = (unsigned char*)ring.mpData;
-		for(size_t i=0; i<mvElementArrays.size(); ++i)
-		{
-			cVtxBufferGLElementArray *pElement = mvElementArrays[i];
-			size_t lBytes = pElement->Size() * GetVertexFormatByteSize(pElement->mFormat);
-			if(lBytes) memcpy(pData + mvElementOffset[i], pElement->GetArrayPtr(), lBytes);
-			mvElementOffset[i] += ring.mlOffset;
-		}
-		if(mvIndexArray.empty()==false)
-			memcpy(pData + lIndexOffset, &mvIndexArray[0], mvIndexArray.size()*sizeof(unsigned int));
+		cVulkanRingAlloc ring = mpGfx->AllocRing(UpdateLayout(), 16);
+		CopyData(ring.mpData);
 
 		mBuffer = ring.mBuffer;
-		mlIndexOffset = ring.mlOffset + lIndexOffset;
-		mlRingFrame = mpGfx->GetDevice()->GetFrameCount();
+		mlBaseOffset = ring.mlOffset;
 		mlRingGeneration = mpGfx->GetRingGeneration();
 	}
 
@@ -320,15 +262,11 @@ namespace hpl {
 
 	void cVulkanVertexBuffer::DestroyStatic()
 	{
-		if(IsStatic() && mBuffer)
-		{
-			mpGfx->GetDevice()->DeferDelete(eVulkanDeferredType_Buffer, (unsigned long long)mBuffer, mpAlloc);
-		}
-		if(IsStatic())
-		{
-			mBuffer = VK_NULL_HANDLE;
-			mpAlloc = NULL;
-		}
+		if(IsStatic()==false) return;	//The ring is not owned by this buffer
+
+		if(mBuffer) mpGfx->GetDevice()->DeferDelete(eVulkanDeferredType_Buffer, (unsigned long long)mBuffer, mpAlloc);
+		mBuffer = VK_NULL_HANDLE;
+		mpAlloc = NULL;
 	}
 
 	//-----------------------------------------------------------------------
@@ -338,12 +276,8 @@ namespace hpl {
 		//Dynamic data is only valid in the ring for the frame it was written in
 		if(IsStatic()==false)
 		{
-			mpGfx->GetCommandBuffer();	//Make sure the frame has started so the frame count is current
-			if(	mlRingFrame != mpGfx->GetDevice()->GetFrameCount() || mlRingGeneration != mpGfx->GetRingGeneration() ||
-				mBuffer == VK_NULL_HANDLE)
-			{
-				UploadToRing();
-			}
+			mpGfx->GetCommandBuffer();	//Make sure the frame has started so the generation is current
+			if(mlRingGeneration != mpGfx->GetRingGeneration()) UploadToRing();
 		}
 
 		for(size_t i=0; i<mvElementArrays.size(); ++i)
@@ -356,7 +290,7 @@ namespace hpl {
 			if(format == VK_FORMAT_UNDEFINED) continue;
 
 			unsigned int lStride = pElement->mlElementNum * GetVertexFormatByteSize(pElement->mFormat);
-			apInput->Set(lLocation, mBuffer, mvElementOffset[i], lStride, format);
+			apInput->Set(lLocation, mBuffer, mlBaseOffset + mvElementOffset[i], lStride, format);
 		}
 	}
 

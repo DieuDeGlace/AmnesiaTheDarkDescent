@@ -32,7 +32,6 @@ namespace hpl {
 
 	//-----------------------------------------
 
-	class cBitmapData;
 	class cLowLevelGraphicsVulkan;
 	class cVulkanSamplerKey;
 
@@ -58,9 +57,12 @@ namespace hpl {
 		bool mbDepth;
 	};
 
-	extern bool GetVulkanFormatInfo(ePixelFormat aFormat, cVulkanFormatInfo *apInfo, VkFormat aDepthStencilFormat);
+	extern bool GetVulkanFormatInfo(ePixelFormat aFormat, cVulkanFormatInfo *apInfo);
 
 	//-----------------------------------------
+
+	typedef std::map<int, VkImageView> tVulkanImageViewMap;
+	typedef tVulkanImageViewMap::iterator tVulkanImageViewMapIt;
 
 	class cVulkanImage
 	{
@@ -74,7 +76,7 @@ namespace hpl {
 		int mlMipLevels;
 		int mlLayers;
 		unsigned int mlId;
-		std::map<int, VkImageView> m_mapAttachmentViews;	//Key: mip*1024 + layer
+		tVulkanImageViewMap m_mapAttachmentViews;	//Key: mip*1024 + layer
 	};
 
 	//-----------------------------------------
@@ -134,11 +136,6 @@ namespace hpl {
 		bool IsDepth(){ return mbDepth;}
 		VkFormat GetVulkanFormat(){ return mvImages.empty() ? VK_FORMAT_UNDEFINED : mvImages[0].mFormat;}
 
-		/**
-		 * Fills every mip level from level 0 by blitting, recorded in the current frame.
-		 */
-		void GenerateMipmapsNow(VkCommandBuffer aCmd);
-
 	private:
 		bool CreateFromBitmapToIndex(cBitmap* apBmp, int alIdx);
 		bool CreateImage(int alIdx, const cVector3l& avSize, ePixelFormat aFormat, int alMipLevels);
@@ -150,6 +147,11 @@ namespace hpl {
 		bool UploadImage(int alIdx, const std::vector<const unsigned char*>& avData, const std::vector<int>& avDataSize,
 						 int alLevels, int alFaces, bool abGenerateMips);
 
+		/**
+		 * Fills every mip level from level 0 by blitting.
+		 */
+		void GenerateMipmaps(VkCommandBuffer aCmd, cVulkanImage& aImage);
+
 		int GetMipCount(const cVector3l& avSize);
 		void ConvertPixels(const cVulkanFormatInfo& aInfo, const unsigned char *apSrc, int alPixels, unsigned char *apDst);
 
@@ -159,7 +161,6 @@ namespace hpl {
 		bool mbDepth;
 
 		float mfTimeCount;
-		int mlTextureIndex;
 		float mfTimeDir;
 	};
 

@@ -17,501 +17,585 @@
  * along with Amnesia: The Dark Descent.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-//Vulkan backend renderer test: covers clear, drawing, culling, textures, framebuffers,
-//occlusion queries, shaders, depth test and stencil. All offscreen, no window.
-//Exit code 0 = all pass, 0 validation errors.
+//Renderer test: draws with the Vulkan backend into an offscreen back buffer (no window) and checks the pixels.
+//Run with no arguments. Exit code 0 = pass, any validation error is a failure.
 
 #include "impl/vulkan/LowLevelGraphicsVulkan.h"
-#include "impl/vulkan/VulkanTexture.h"
-#include "impl/vulkan/VulkanFrameBuffer.h"
-#include "impl/vulkan/VulkanOcclusionQuery.h"
 #include "system/LowLevelSystem.h"
 #include "system/String.h"
 #include "math/Math.h"
 #include "graphics/Bitmap.h"
+#include "graphics/Texture.h"
+#include "graphics/FrameBuffer.h"
+#include "graphics/OcclusionQuery.h"
+#include "graphics/VertexBuffer.h"
+#include "graphics/GPUProgram.h"
+#include "graphics/GPUShader.h"
 
 #include <cstdio>
-#include <cstring>
-#include <cmath>
+#include <cstdlib>
 #include <vector>
 
 using namespace hpl;
 
+//The engine's own entry point (WinMain) calls this. The test is a console program with its own
+//main, so this is never called, it is only needed to link the engine library.
 int hplMain(const tString &asCommandLine){ return 0;}
 
-static int glFailed = 0;
+//-----------------------------------------------------------------------
 
-static void Check(bool abOk, const char *asName)
+static const int glSize = 64;	//Width and height of the back buffer
+static const float gfSize = 64.0f;
+
+static const cColor gBlack(0,0,0,1);
+static const cColor gWhite(1,1,1,1);
+static const cColor gRed(1,0,0,1);
+static const cColor gGreen(0,1,0,1);
+static const cColor gBlue(0,0,1,1);
+
+static int glFailures = 0;
+static cLowLevelGraphicsVulkan *gpGfx = NULL;
+static std::vector<unsigned char> gvPixels;
+
+//-----------------------------------------------------------------------
+
+static void Check(bool abX, const char *asWhat)
 {
-	printf("%s %s\n", abOk ? "PASS" : "FAIL", asName);
-	if(!abOk) ++glFailed;
+	printf("%s %s\n", abX ? "PASS" : "FAIL", asWhat);
+	if(abX==false) ++glFailures;
 }
 
-static bool PixelNear(unsigned char aActual, unsigned char aExpected, int aTolerance)
+//-----------------------------------------------------------------------
+
+//Pixel in screen coordinates, y=0 is the top like in SetOrthoProjection (the back buffer has the bottom row first)
+static const unsigned char* GetPixel(int alX, int alY)
 {
-	return abs((int)aActual - (int)aExpected) <= aTolerance;
+	return &gvPixels[((glSize-1 - alY)*glSize + alX)*4];
 }
 
-//Check a single pixel at (row-major, bottom-up like glReadPixels). Returns whether it matches.
-static bool CheckPixel(const std::vector<unsigned char>& aPixels, int aW, int aH, int aX, int aY,
-					   unsigned char aR, unsigned char aG, unsigned char aB, unsigned char aA, int aTol=5)
+static bool PixelIs(int alX, int alY, const cColor& aColor)
 {
-	//Pixels are bottom-up, RGBA
-	int lIdx = ((aY)*aW + aX)*4;
-	if(lIdx < 0 || lIdx+3 >= (int)aPixels.size()) return false;
-	return PixelNear(aPixels[lIdx], aR, aTol) && PixelNear(aPixels[lIdx+1], aG, aTol) &&
-		   PixelNear(aPixels[lIdx+2], aB, aTol) && PixelNear(aPixels[lIdx+3], aA, aTol);
-}
-
-//Check that all pixels match a color
-static bool CheckAllPixels(const std::vector<unsigned char>& aPixels, int aW, int aH,
-						   unsigned char aR, unsigned char aG, unsigned char aB, unsigned char aA, int aTol=5)
-{
-	for(int y=0; y<aH; ++y)
+	const unsigned char *pPixel = GetPixel(alX, alY);
+	const float vExpected[4] = { aColor.r, aColor.g, aColor.b, aColor.a };
+	for(int i=0; i<4; ++i)
 	{
-		for(int x=0; x<aW; ++x)
-		{
-			if(!CheckPixel(aPixels, aW, aH, x, y, aR, aG, aB, aA, aTol)) return false;
-		}
+		if(abs((int)pPixel[i] - (int)(vExpected[i]*255.0f + 0.5f)) > 3) return false;
 	}
 	return true;
 }
 
-//////////////////////////////////////////////////////////////////////////
+static void CheckPixel(int alX, int alY, const cColor& aColor, const char *asWhat)
+{
+	bool bOk = PixelIs(alX, alY, aColor);
+	Check(bOk, asWhat);
+	if(bOk==false)
+	{
+		const unsigned char *pPixel = GetPixel(alX, alY);
+		printf("  Pixel %d,%d is %d %d %d %d, expected %.0f %.0f %.0f %.0f\n", alX, alY, pPixel[0], pPixel[1], pPixel[2], pPixel[3],
+				aColor.r*255, aColor.g*255, aColor.b*255, aColor.a*255);
+	}
+}
+
+static void ReadScreen()
+{
+	if(gpGfx->ReadBackBuffer(gvPixels)==false) Check(false, "read back buffer");
+}
+
+//-----------------------------------------------------------------------
+
+//Known state and a cleared screen, done before each test
+static void ResetScreen(const cColor& aColor=gBlack)
+{
+	gpGfx->SetCurrentFrameBuffer(NULL);
+	gpGfx->SetOrthoProjection(cVector2f(gfSize, gfSize), -1.0f, 1.0f);
+	gpGfx->SetIdentityMatrix(eMatrix_ModelView);
+	gpGfx->SetIdentityMatrix(eMatrix_Texture);
+
+	gpGfx->SetTexture(0, NULL);
+	gpGfx->SetCullActive(false);
+	gpGfx->SetDepthTestActive(false);
+	gpGfx->SetDepthWriteActive(true);
+	gpGfx->SetDepthTestFunc(eDepthTestFunc_LessOrEqual);
+	gpGfx->SetStencilActive(false);
+	gpGfx->SetBlendActive(false);
+	gpGfx->SetScissorActive(false);
+	gpGfx->SetColorWriteActive(true, true, true, true);
+
+	gpGfx->SetClearColor(aColor);
+	gpGfx->SetClearDepth(1.0f);
+	gpGfx->SetClearStencil(0);
+	gpGfx->ClearFrameBuffer(eClearFrameBufferFlag_Color | eClearFrameBufferFlag_Depth | eClearFrameBufferFlag_Stencil);
+}
+
+static void DrawTri(const cVector3f& avPos0, const cVector3f& avPos1, const cVector3f& avPos2, const cColor& aColor)
+{
+	tVertexVec vVtx(3);
+	vVtx[0].pos = avPos0;
+	vVtx[1].pos = avPos1;
+	vVtx[2].pos = avPos2;
+	for(int i=0; i<3; ++i) vVtx[i].col = aColor;
+	gpGfx->DrawTriangle(vVtx);
+}
+
+static iTexture* CreateTestTexture(int alWidth, int alHeight, unsigned char *apData, bool abMipMaps)
+{
+	iTexture *pTex = gpGfx->CreateTexture("Test", eTextureType_2D, apData ? eTextureUsage_Normal : eTextureUsage_RenderTarget);
+	pTex->SetUseMipMaps(abMipMaps);
+	pTex->CreateFromRawData(cVector3l(alWidth, alHeight, 1), ePixelFormat_RGBA, apData);
+	pTex->SetFilter(eTextureFilter_Nearest);
+	pTex->SetWrapSTR(eTextureWrap_ClampToEdge);
+	return pTex;
+}
+
+//A quad as 4 vertices and 4 indices
+static iVertexBuffer* CreateQuadBuffer(eVertexBufferUsageType aUsage, const cVector2f& avPos, const cVector2f& avSize, const cColor& aColor)
+{
+	iVertexBuffer *pVtxBuffer = gpGfx->CreateVertexBuffer(eVertexBufferType_Hardware, eVertexBufferDrawType_Quad, aUsage, 4, 4);
+	pVtxBuffer->CreateElementArray(eVertexBufferElement_Position, eVertexBufferElementFormat_Float, 4);
+	pVtxBuffer->CreateElementArray(eVertexBufferElement_Color0, eVertexBufferElementFormat_Float, 4);
+
+	pVtxBuffer->AddVertexVec3f(eVertexBufferElement_Position, cVector3f(avPos.x, avPos.y, 0));
+	pVtxBuffer->AddVertexVec3f(eVertexBufferElement_Position, cVector3f(avPos.x+avSize.x, avPos.y, 0));
+	pVtxBuffer->AddVertexVec3f(eVertexBufferElement_Position, cVector3f(avPos.x+avSize.x, avPos.y+avSize.y, 0));
+	pVtxBuffer->AddVertexVec3f(eVertexBufferElement_Position, cVector3f(avPos.x, avPos.y+avSize.y, 0));
+	for(int i=0; i<4; ++i)
+	{
+		pVtxBuffer->AddVertexColor(eVertexBufferElement_Color0, aColor);
+		pVtxBuffer->AddIndex(i);
+	}
+	pVtxBuffer->Compile(0);
+	return pVtxBuffer;
+}
+
+static void SetBufferColor(iVertexBuffer *apVtxBuffer, const cColor& aColor)
+{
+	float *pColor = apVtxBuffer->GetFloatArray(eVertexBufferElement_Color0);
+	for(int i=0; i<4; ++i, pColor+=4)
+	{
+		pColor[0] = aColor.r; pColor[1] = aColor.g; pColor[2] = aColor.b; pColor[3] = aColor.a;
+	}
+	apVtxBuffer->UpdateData(eVertexElementFlag_Color0, false);
+}
+
+//-----------------------------------------------------------------------
+
+static void TestClearAndDraw()
+{
+	ResetScreen(cColor(0.5f, 0.25f, 0.75f, 1));
+	ReadScreen();
+	CheckPixel(0, 0, cColor(0.5f, 0.25f, 0.75f, 1), "clear color");
+
+	ResetScreen();
+	DrawTri(cVector3f(0,0,0), cVector3f(32,0,0), cVector3f(0,32,0), gRed);
+	ReadScreen();
+	CheckPixel(2, 2, gRed, "triangle, top left is covered");
+	CheckPixel(2, 61, gBlack, "triangle, bottom left is not covered");
+
+	//Only the area inside the scissor is cleared and drawn
+	ResetScreen();
+	gpGfx->SetScissorActive(true);
+	gpGfx->SetScissorRect(cVector2l(0,0), cVector2l(32,16));
+	gpGfx->SetClearColor(gBlue);
+	gpGfx->ClearFrameBuffer(eClearFrameBufferFlag_Color);
+	gpGfx->DrawQuad(cVector3f(0,0,0), cVector2f(16,64), gGreen);
+	ReadScreen();
+	CheckPixel(4, 4, gGreen, "scissor, draw inside");
+	CheckPixel(24, 4, gBlue, "scissor, clear inside");
+	CheckPixel(4, 40, gBlack, "scissor, outside");
+}
+
+//-----------------------------------------------------------------------
+
+static void TestCulling()
+{
+	//Same as OpenGL with glCullFace(GL_BACK) and the glFrontFace that SetCullMode picks
+	for(int i=0; i<2; ++i)
+	{
+		bool bClockwise = i==0;
+		ResetScreen();
+		gpGfx->SetCullActive(true);
+		gpGfx->SetCullMode(bClockwise ? eCullMode_Clockwise : eCullMode_CounterClockwise);
+
+		//Clockwise on the screen to the left, counter clockwise to the right
+		DrawTri(cVector3f(0,0,0), cVector3f(30,0,0), cVector3f(0,60,0), gGreen);
+		DrawTri(cVector3f(32,0,0), cVector3f(32,60,0), cVector3f(62,0,0), gBlue);
+		ReadScreen();
+
+		CheckPixel(4, 4, bClockwise ? gBlack : gGreen, bClockwise ? "cull clockwise, clockwise triangle" : "cull counter clockwise, clockwise triangle");
+		CheckPixel(36, 4, bClockwise ? gBlue : gBlack, bClockwise ? "cull clockwise, counter clockwise triangle" : "cull counter clockwise, counter clockwise triangle");
+	}
+}
+
+//-----------------------------------------------------------------------
+
+static void TestTextures()
+{
+	unsigned char vData[16] = {
+		255,0,0,255,	0,255,0,255,
+		0,0,255,255,	255,255,255,255 };
+	iTexture *pTex = CreateTestTexture(2, 2, vData, false);
+
+	ResetScreen();
+	gpGfx->SetTexture(0, pTex);
+	gpGfx->DrawQuad(cVector3f(0,0,0), cVector2f(gfSize, gfSize));
+	ReadScreen();
+	CheckPixel(8, 8, gRed, "texture, coord 0,0");
+	CheckPixel(56, 8, gGreen, "texture, coord 1,0");
+	CheckPixel(8, 56, gBlue, "texture, coord 0,1");
+	CheckPixel(56, 56, gWhite, "texture, coord 1,1");
+
+	//Part of the texture changed in the middle of a frame, the first draw must keep the old data
+	unsigned char vNew[4] = { 255,255,0,255 };
+	ResetScreen();
+	gpGfx->SetTexture(0, pTex);
+	gpGfx->DrawQuad(cVector3f(0,0,0), cVector2f(32, gfSize), cVector2f(0,0), cVector2f(0.4f,0.4f));
+	pTex->SetRawData(0, cVector3l(0,0,0), cVector3l(1,1,1), ePixelFormat_RGBA, vNew);
+	gpGfx->DrawQuad(cVector3f(32,0,0), cVector2f(32, gfSize), cVector2f(0,0), cVector2f(0.4f,0.4f));
+	ReadScreen();
+	CheckPixel(8, 32, gRed, "texture update, draw before");
+	CheckPixel(48, 32, cColor(1,1,0,1), "texture update, draw after");
+	hplDelete(pTex);
+
+	//Drawn at half size, so the second mip level (the average) is used
+	unsigned char vChecker[16] = {
+		255,255,255,255,	0,0,0,255,
+		0,0,0,255,			255,255,255,255 };
+	pTex = CreateTestTexture(2, 2, vChecker, true);
+	ResetScreen(gRed);
+	gpGfx->SetTexture(0, pTex);
+	gpGfx->DrawQuad(cVector3f(10,10,0), cVector2f(1,1));
+	ReadScreen();
+	CheckPixel(10, 10, cColor(0.5f,0.5f,0.5f,1), "generated mipmap");
+	hplDelete(pTex);
+}
+
+//-----------------------------------------------------------------------
+
+static void TestFrameBuffer()
+{
+	iTexture *pTarget = CreateTestTexture(32, 32, NULL, false);
+	iFrameBuffer *pFrameBuffer = gpGfx->CreateFrameBuffer("Test");
+	pFrameBuffer->SetTexture2D(0, pTarget);
+	Check(pFrameBuffer->CompileAndValidate(), "frame buffer compile");
+
+	ResetScreen();
+	gpGfx->SetCurrentFrameBuffer(pFrameBuffer);
+	gpGfx->SetOrthoProjection(cVector2f(32,32), -1.0f, 1.0f);
+	gpGfx->SetClearColor(gRed);
+	gpGfx->ClearFrameBuffer(eClearFrameBufferFlag_Color);
+	gpGfx->DrawQuad(cVector3f(0,0,0), cVector2f(32,16), gGreen);
+
+	//The top row of the frame buffer is at texture coord y=1, like in OpenGL
+	gpGfx->SetCurrentFrameBuffer(NULL);
+	gpGfx->SetOrthoProjection(cVector2f(gfSize, gfSize), -1.0f, 1.0f);
+	gpGfx->SetTexture(0, pTarget);
+	gpGfx->DrawQuad(cVector3f(0,0,0), cVector2f(gfSize, gfSize), cVector2f(0,1), cVector2f(1,0));
+	ReadScreen();
+	CheckPixel(32, 8, gGreen, "render to texture, top");
+	CheckPixel(32, 56, gRed, "render to texture, bottom");
+
+	hplDelete(pFrameBuffer);
+	hplDelete(pTarget);
+
+	////////////////////////////
+	// Copies of the back buffer
+	iTexture *pCopy = CreateTestTexture(glSize, glSize, NULL, false);
+	ResetScreen();
+	gpGfx->DrawQuad(cVector3f(0,0,0), cVector2f(32,16), gBlue);
+	gpGfx->CopyFrameBufferToTexure(pCopy, cVector2l(0,0), cVector2l(glSize, glSize));
+	cBitmap *pBitmap = gpGfx->CopyFrameBufferToBitmap();
+
+	ResetScreen(gRed);
+	gpGfx->SetTexture(0, pCopy);
+	gpGfx->DrawQuad(cVector3f(0,0,0), cVector2f(gfSize, gfSize), cVector2f(0,1), cVector2f(1,0));
+	ReadScreen();
+	CheckPixel(8, 8, gBlue, "copy to texture, drawn area");
+	CheckPixel(48, 8, gBlack, "copy to texture, cleared area");
+
+	const unsigned char *pData = pBitmap->GetData(0,0)->mpData + ((glSize-1 - 8)*glSize + 8)*4;
+	Check(pData[0]==0 && pData[1]==0 && pData[2]==255, "copy to bitmap");
+
+	hplDelete(pBitmap);
+	hplDelete(pCopy);
+}
+
+//-----------------------------------------------------------------------
+
+static void TestDepthAndStencil()
+{
+	//With glOrtho the camera looks along -z, so a larger z is nearer
+	ResetScreen();
+	gpGfx->SetDepthTestActive(true);
+	gpGfx->DrawQuad(cVector3f(0,0,0.5f), cVector2f(gfSize, gfSize), gRed);
+	gpGfx->DrawQuad(cVector3f(0,0,0.0f), cVector2f(32, gfSize), gBlue);
+	gpGfx->DrawQuad(cVector3f(32,0,0.8f), cVector2f(32, gfSize), gGreen);
+	ReadScreen();
+	CheckPixel(8, 32, gRed, "depth test, behind");
+	CheckPixel(48, 32, gGreen, "depth test, in front");
+
+	//Mark the left half in the stencil, then draw where it is marked
+	ResetScreen();
+	gpGfx->SetStencilActive(true);
+	gpGfx->SetStencilWriteMask(0xFF);
+	gpGfx->SetStencil(eStencilFunc_Always, 1, 0xFF, eStencilOp_Replace, eStencilOp_Replace, eStencilOp_Replace);
+	gpGfx->SetColorWriteActive(false, false, false, false);
+	gpGfx->DrawQuad(cVector3f(0,0,0), cVector2f(32, gfSize), gRed);
+	gpGfx->SetColorWriteActive(true, true, true, true);
+	gpGfx->SetStencil(eStencilFunc_Equal, 1, 0xFF, eStencilOp_Keep, eStencilOp_Keep, eStencilOp_Keep);
+	gpGfx->DrawQuad(cVector3f(0,0,0), cVector2f(gfSize, gfSize), gGreen);
+	ReadScreen();
+	CheckPixel(8, 32, gGreen, "stencil test, marked");
+	CheckPixel(48, 32, gBlack, "stencil test, not marked");
+}
+
+//-----------------------------------------------------------------------
+
+static bool WaitForQuery(iOcclusionQuery *apQuery)
+{
+	//The same way the engine waits
+	for(int i=0; i<50000000; ++i)
+	{
+		if(apQuery->FetchResults()) return true;
+	}
+	return false;
+}
+
+static void TestOcclusionQueries()
+{
+	iOcclusionQuery *pVisible = gpGfx->CreateOcclusionQuery();
+	iOcclusionQuery *pHidden = gpGfx->CreateOcclusionQuery();
+
+	//First with the flush that the engine does after its queries, then without
+	for(int i=0; i<2; ++i)
+	{
+		ResetScreen();
+		gpGfx->SetDepthTestActive(true);
+		gpGfx->DrawQuad(cVector3f(0,0,0.5f), cVector2f(gfSize, gfSize), gRed);
+
+		pVisible->Begin();
+		gpGfx->DrawQuad(cVector3f(8,8,0.9f), cVector2f(10,10), gGreen);
+		pVisible->End();
+
+		pHidden->Begin();
+		gpGfx->DrawQuad(cVector3f(8,8,0.0f), cVector2f(10,10), gBlue);
+		pHidden->End();
+
+		if(i==0)	gpGfx->FlushRendering();
+		else		Check(pVisible->FetchResults()==false, "occlusion query does not wait for the GPU");
+
+		Check(WaitForQuery(pVisible) && WaitForQuery(pHidden), i==0 ? "occlusion query results after flush" : "occlusion query results without flush");
+		Check(pVisible->GetSampleCount()==100, "occlusion query, visible");
+		Check(pHidden->GetSampleCount()==0, "occlusion query, hidden");
+	}
+
+	//Drawing goes on after a flush with nothing lost
+	ReadScreen();
+	CheckPixel(12, 12, gGreen, "draws around a flush");
+
+	hplDelete(pVisible);
+	hplDelete(pHidden);
+}
+
+//-----------------------------------------------------------------------
+
+static void TestVertexBuffers()
+{
+	iVertexBuffer *pStatic = CreateQuadBuffer(eVertexBufferUsageType_Static, cVector2f(0,0), cVector2f(32, gfSize), gRed);
+	iVertexBuffer *pDynamic = CreateQuadBuffer(eVertexBufferUsageType_Dynamic, cVector2f(32,0), cVector2f(16, gfSize), gGreen);
+
+	ResetScreen();
+	pStatic->Bind();
+	pStatic->Draw();
+	pStatic->UnBind();
+	pDynamic->Bind();
+	pDynamic->Draw();
+	pDynamic->UnBind();
+	ReadScreen();
+	CheckPixel(8, 32, gRed, "static vertex buffer");
+	CheckPixel(40, 32, gGreen, "dynamic vertex buffer");
+	CheckPixel(56, 32, gBlack, "nothing outside the vertex buffers");
+
+	//Changed, and more elements asked for than there are
+	SetBufferColor(pStatic, gBlue);
+	SetBufferColor(pDynamic, gWhite);
+	pStatic->SetElementNum(1000);
+	ResetScreen();
+	pStatic->Draw();
+	pDynamic->Draw();
+	ReadScreen();
+	CheckPixel(8, 32, gBlue, "static vertex buffer, updated");
+	CheckPixel(40, 32, gWhite, "dynamic vertex buffer, updated");
+
+	//A buffer with no indices draws nothing
+	iVertexBuffer *pEmpty = gpGfx->CreateVertexBuffer(eVertexBufferType_Hardware, eVertexBufferDrawType_Quad, eVertexBufferUsageType_Static, 0, 0);
+	pEmpty->CreateElementArray(eVertexBufferElement_Position, eVertexBufferElementFormat_Float, 4);
+	pEmpty->Compile(0);
+	pEmpty->Draw();
+	pEmpty->SetElementNum(4);
+	pEmpty->Draw();
+	hplDelete(pEmpty);
+
+	////////////////////////////
+	// Fill the ring so the dynamic buffer ends up in an extra block. That block is destroyed by the read back,
+	// the next draw has to write the data again and not use the destroyed block.
+	ResetScreen();
+	gpGfx->AllocRing(31*1024*1024);
+	gpGfx->AllocRing(2*1024*1024);
+	SetBufferColor(pDynamic, gRed);
+	pDynamic->Draw();
+	ReadScreen();
+	CheckPixel(40, 32, gRed, "dynamic vertex buffer in an extra ring block");
+	ResetScreen();
+	pDynamic->Draw();
+	ReadScreen();
+	CheckPixel(40, 32, gRed, "dynamic vertex buffer after the extra block is gone");
+
+	hplDelete(pStatic);
+	hplDelete(pDynamic);
+}
+
+//-----------------------------------------------------------------------
+
+static void TestBatchAndLines()
+{
+	ResetScreen();
+	cVertex vtx;
+	vtx.col = gGreen;
+	const cVector3f vPos[4] = { cVector3f(0,0,0), cVector3f(20,0,0), cVector3f(20,20,0), cVector3f(0,20,0) };
+	const cVector3f vOffset(30,30,0);
+	for(int i=0; i<4; ++i)
+	{
+		vtx.pos = vPos[i];
+		gpGfx->AddVertexToBatch(&vtx, &vOffset);
+		gpGfx->AddIndexToBatch(i);
+	}
+	gpGfx->FlushQuadBatch(eVtxBatchFlag_Position | eVtxBatchFlag_Color0);
+	gpGfx->FlushQuadBatch(eVtxBatchFlag_Position | eVtxBatchFlag_Color0);	//Empty
+	ReadScreen();
+	CheckPixel(40, 40, gGreen, "quad batch, inside");
+	CheckPixel(10, 10, gBlack, "quad batch, outside");
+
+	//The version with 3 colors turns off texture and blending, so the line has the full color
+	unsigned char vData[4] = { 0,0,0,0 };
+	iTexture *pTex = CreateTestTexture(1, 1, vData, false);
+	ResetScreen();
+	gpGfx->SetTexture(0, pTex);
+	gpGfx->SetBlendActive(true);
+	gpGfx->SetBlendFunc(eBlendFunc_Zero, eBlendFunc_One);
+	gpGfx->DrawSphere(cVector3f(32,32,0), 20, gRed, gGreen, gBlue);
+	ReadScreen();
+	int lBlueNum=0;
+	for(int y=0; y<glSize; ++y)
+	for(int x=0; x<glSize; ++x)
+	{
+		if(PixelIs(x, y, gBlue)) ++lBlueNum;
+	}
+	Check(lBlueNum > 50, "sphere with 3 colors");
+	hplDelete(pTex);
+}
+
+//-----------------------------------------------------------------------
+
+static void TestProgram()
+{
+	const char *sVtx =	"void main()\n{\n\tgl_Position = ftransform();\n\tgl_TexCoord[0] = gl_MultiTexCoord0;\n}\n";
+	const char *sFrag =	"uniform vec4 avColor;\nuniform float afMul;\nuniform sampler2D aDiffuse;\n"
+						"void main()\n{\n\tgl_FragColor = texture2D(aDiffuse, gl_TexCoord[0].xy) * vec4(avColor.xyz * afMul, avColor.w);\n}\n";
+
+	iGpuShader *pVtxShader = gpGfx->CreateGpuShader("TestVtx", eGpuShaderType_Vertex);
+	iGpuShader *pFragShader = gpGfx->CreateGpuShader("TestFrag", eGpuShaderType_Fragment);
+	bool bCompiled = pVtxShader->CreateFromString(sVtx) && pFragShader->CreateFromString(sFrag);
+	Check(bCompiled, "GLSL shaders compile");
+
+	iGpuProgram *pProgram = gpGfx->CreateGpuProgram("Test");
+	pProgram->SetShader(eGpuShaderType_Vertex, pVtxShader);
+	pProgram->SetShader(eGpuShaderType_Fragment, pFragShader);
+	bool bLinked = bCompiled && pProgram->Link();
+	Check(bLinked, "GLSL program links");
+
+	if(bLinked)
+	{
+		unsigned char vData[4] = { 255,255,0,255 };
+		iTexture *pTex = CreateTestTexture(1, 1, vData, false);
+
+		ResetScreen();
+		pProgram->Bind();
+		pProgram->SetSamplerToUnit("aDiffuse", 2);
+		gpGfx->SetTexture(2, pTex);
+
+		//Uniforms changed between draws in the same frame
+		int lColorId = pProgram->GetVariableId("avColor");
+		int lMulId = pProgram->GetVariableId("afMul");
+		pProgram->SetColor4f(lColorId, cColor(1, 0.5f, 1, 1));
+		pProgram->SetFloat(lMulId, 1.0f);
+		gpGfx->DrawQuad(cVector3f(0,0,0), cVector2f(32, gfSize));
+		pProgram->SetFloat(lMulId, 0.5f);
+		gpGfx->DrawQuad(cVector3f(32,0,0), cVector2f(32, gfSize));
+
+		pProgram->UnBind();
+		gpGfx->SetTexture(2, NULL);
+		ReadScreen();
+		CheckPixel(8, 32, cColor(1, 0.5f, 0, 1), "GLSL program, first uniforms");
+		CheckPixel(48, 32, cColor(0.5f, 0.25f, 0, 1), "GLSL program, changed uniforms");
+		hplDelete(pTex);
+	}
+
+	hplDelete(pProgram);
+	hplDelete(pVtxShader);
+	hplDelete(pFragShader);
+}
+
+//-----------------------------------------------------------------------
+
+static void TestManyFrames()
+{
+	//More frames than there are in flight, with flushes in the middle
+	iVertexBuffer *pDynamic = CreateQuadBuffer(eVertexBufferUsageType_Dynamic, cVector2f(0,0), cVector2f(gfSize, gfSize), gRed);
+	for(int i=0; i<10; ++i)
+	{
+		ResetScreen();
+		SetBufferColor(pDynamic, i%2 ? gGreen : gRed);
+		pDynamic->Draw();
+		gpGfx->FlushRendering();
+		gpGfx->FlushRendering();
+		gpGfx->SwapBuffers();
+	}
+	ReadScreen();
+	CheckPixel(32, 32, gGreen, "last of many frames");
+	hplDelete(pDynamic);
+}
+
+//-----------------------------------------------------------------------
 
 int main(int argc, char *argv[])
 {
 	SetLogFile(_W("vulkan_render_test.log"));
 
-	const int lW = 64, lH = 64;
-
-	cLowLevelGraphicsVulkan gfx;
-	if(!gfx.InitOffscreen(lW, lH, true))
+	gpGfx = hplNew(cLowLevelGraphicsVulkan, ());
+	if(gpGfx->InitOffscreen(glSize, glSize, true)==false)
 	{
-		printf("FAIL init offscreen\n");
+		printf("FAIL init\n");
 		return 1;
 	}
-	printf("Init: %dx%d offscreen with validation\n", lW, lH);
 
-	std::vector<unsigned char> vPixels;
-
-	//////////////////////////////////////////////////////////////////////////
-	// TEST 1: Clear color
-	//////////////////////////////////////////////////////////////////////////
-	{
-		gfx.SetClearColor(cColor(0.5f, 0.25f, 0.75f, 1.0f));
-		gfx.ClearFrameBuffer(eClearFrameBufferFlag_Color);
-		gfx.ReadBackBuffer(vPixels);
-
-		bool bOk = CheckAllPixels(vPixels, lW, lH, 128, 64, 191, 255);
-		Check(bOk, "clear color");
-		if(!bOk) printf("  First pixel: %d %d %d %d (expected ~128 64 191 255)\n", vPixels[0], vPixels[1], vPixels[2], vPixels[3]);
-	}
-
-	//////////////////////////////////////////////////////////////////////////
-	// TEST 2: Fixed-function triangle with ortho projection
-	//////////////////////////////////////////////////////////////////////////
-	{
-		gfx.SetClearColor(cColor(0, 0, 0, 1));
-		gfx.ClearFrameBuffer(eClearFrameBufferFlag_Color | eClearFrameBufferFlag_Depth);
-
-		gfx.SetIdentityMatrix(eMatrix_Projection);
-		gfx.SetOrthoProjection(cVector2f((float)lW, (float)lH), -1.0f, 1.0f);
-		gfx.SetIdentityMatrix(eMatrix_ModelView);
-
-		gfx.SetDepthTestActive(false);
-		gfx.SetCullActive(false);
-
-		//Red triangle in screen space (y=0 is top, y=height is bottom in HPL2 ortho)
-		//Draw at top-left corner of screen (y goes from 0 to lH/2)
-		tVertexVec vTri(3);
-		vTri[0].pos = cVector3f(0, 0, 0);
-		vTri[0].col = cColor(1, 0, 0, 1);
-		vTri[1].pos = cVector3f((float)lW/2, 0, 0);
-		vTri[1].col = cColor(1, 0, 0, 1);
-		vTri[2].pos = cVector3f(0, (float)lH/2, 0);
-		vTri[2].col = cColor(1, 0, 0, 1);
-		gfx.DrawTriangle(vTri);
-
-		gfx.WaitAndFinishRendering();
-		gfx.ReadBackBuffer(vPixels);
-
-		//ReadBackBuffer returns GL-style (y=0 at bottom), HPL2 screen y=0 is at top
-		//So screen y=2 -> buffer y = lH-2
-		bool bInside = CheckPixel(vPixels, lW, lH, 2, lH-3, 255, 0, 0, 255);
-		bool bOutside = CheckPixel(vPixels, lW, lH, lW-2, 2, 0, 0, 0, 255);
-		Check(bInside && bOutside, "fixed-function triangle ortho");
-		if(!bInside) printf("  Inside pixel: %d %d %d %d (expected 255 0 0 255)\n",
-			vPixels[((lH-3)*lW+2)*4], vPixels[((lH-3)*lW+2)*4+1], vPixels[((lH-3)*lW+2)*4+2], vPixels[((lH-3)*lW+2)*4+3]);
-	}
-
-	//////////////////////////////////////////////////////////////////////////
-	// TEST 3: Culling and winding
-	//////////////////////////////////////////////////////////////////////////
-	{
-		gfx.SetClearColor(cColor(0, 0, 0, 1));
-		gfx.ClearFrameBuffer(eClearFrameBufferFlag_Color | eClearFrameBufferFlag_Depth);
-
-		gfx.SetIdentityMatrix(eMatrix_Projection);
-		gfx.SetOrthoProjection(cVector2f((float)lW, (float)lH), -1.0f, 1.0f);
-		gfx.SetIdentityMatrix(eMatrix_ModelView);
-		gfx.SetDepthTestActive(false);
-
-		//Two triangles with opposite winding. We test that:
-		//1. When one cull mode is set, one triangle is visible and the other is culled
-		//2. When the other cull mode is set, the situation is reversed
-
-		//Triangle A (green) covering left half
-		tVertexVec vTriA(3);
-		vTriA[0].pos = cVector3f(0, 0, 0);
-		vTriA[0].col = cColor(0, 1, 0, 1);
-		vTriA[1].pos = cVector3f((float)lW/2, 0, 0);
-		vTriA[1].col = cColor(0, 1, 0, 1);
-		vTriA[2].pos = cVector3f(0, (float)lH, 0);
-		vTriA[2].col = cColor(0, 1, 0, 1);
-
-		//Triangle B (blue) with reversed winding covering right half
-		tVertexVec vTriB(3);
-		vTriB[0].pos = cVector3f((float)lW/2, 0, 0);
-		vTriB[0].col = cColor(0, 0, 1, 1);
-		vTriB[2].pos = cVector3f((float)lW, 0, 0);  //Note: swapped order
-		vTriB[2].col = cColor(0, 0, 1, 1);
-		vTriB[1].pos = cVector3f((float)lW, (float)lH, 0);
-		vTriB[1].col = cColor(0, 0, 1, 1);
-
-		//Test with Clockwise culling
-		gfx.SetCullActive(true);
-		gfx.SetCullMode(eCullMode_Clockwise);
-		gfx.DrawTriangle(vTriA);
-		gfx.DrawTriangle(vTriB);
-
-		gfx.WaitAndFinishRendering();
-		gfx.ReadBackBuffer(vPixels);
-
-		//One should be visible, the other culled
-		bool bAVisibleCW = CheckPixel(vPixels, lW, lH, 5, lH/2, 0, 255, 0, 255, 10);
-		bool bBVisibleCW = CheckPixel(vPixels, lW, lH, lW-5, lH/2, 0, 0, 255, 255, 10);
-		bool bACulledCW = CheckPixel(vPixels, lW, lH, 5, lH/2, 0, 0, 0, 255);
-		bool bBCulledCW = CheckPixel(vPixels, lW, lH, lW-5, lH/2, 0, 0, 0, 255);
-		
-		//Test with CounterClockwise culling
-		gfx.ClearFrameBuffer(eClearFrameBufferFlag_Color);
-		gfx.SetCullMode(eCullMode_CounterClockwise);
-		gfx.DrawTriangle(vTriA);
-		gfx.DrawTriangle(vTriB);
-
-		gfx.WaitAndFinishRendering();
-		gfx.ReadBackBuffer(vPixels);
-
-		bool bAVisibleCCW = CheckPixel(vPixels, lW, lH, 5, lH/2, 0, 255, 0, 255, 10);
-		bool bBVisibleCCW = CheckPixel(vPixels, lW, lH, lW-5, lH/2, 0, 0, 255, 255, 10);
-		bool bACulledCCW = CheckPixel(vPixels, lW, lH, 5, lH/2, 0, 0, 0, 255);
-		bool bBCulledCCW = CheckPixel(vPixels, lW, lH, lW-5, lH/2, 0, 0, 0, 255);
-
-		//One mode should show A, the other should show B
-		bool bCullWorksForA = (bAVisibleCW && bACulledCCW) || (bACulledCW && bAVisibleCCW);
-		bool bCullWorksForB = (bBVisibleCW && bBCulledCCW) || (bBCulledCW && bBVisibleCCW);
-		Check(bCullWorksForA && bCullWorksForB, "culling works (triangles swap visibility with cull mode)");
-		if(!bCullWorksForA || !bCullWorksForB)
-		{
-			printf("  CW mode: A=%s B=%s, CCW mode: A=%s B=%s\n",
-				   bAVisibleCW ? "green" : (bACulledCW ? "black" : "?"),
-				   bBVisibleCW ? "blue" : (bBCulledCW ? "black" : "?"),
-				   bAVisibleCCW ? "green" : (bACulledCCW ? "black" : "?"),
-				   bBVisibleCCW ? "blue" : (bBCulledCCW ? "black" : "?"));
-		}
-
-		gfx.SetCullActive(false);
-	}
-
-	//////////////////////////////////////////////////////////////////////////
-	// TEST 4: Texture sampling
-	//////////////////////////////////////////////////////////////////////////
-	{
-		gfx.SetClearColor(cColor(0, 0, 0, 1));
-		gfx.ClearFrameBuffer(eClearFrameBufferFlag_Color);
-
-		//Create a simple 2x2 texture with a known pattern
-		//In image memory: row 0 (Red,Green) is at top, row 1 (Blue,Yellow) is at bottom
-		//In GL tex coords: v=0 is at bottom of texture (row 1), v=1 is at top (row 0)
-		iTexture *pTex = gfx.CreateTexture("test_tex", eTextureType_2D, eTextureUsage_Normal);
-		unsigned char texData[16] = {
-			255, 0, 0, 255,    0, 255, 0, 255,   //Row 0: Red, Green (top of image, v=1)
-			0, 0, 255, 255,    255, 255, 0, 255  //Row 1: Blue, Yellow (bottom of image, v=0)
-		};
-		pTex->CreateFromRawData(cVector3l(2, 2, 1), ePixelFormat_RGBA, texData);
-		pTex->SetFilter(eTextureFilter_Nearest);  //No interpolation
-
-		gfx.SetIdentityMatrix(eMatrix_Projection);
-		gfx.SetOrthoProjection(cVector2f((float)lW, (float)lH), -1.0f, 1.0f);
-		gfx.SetIdentityMatrix(eMatrix_ModelView);
-		gfx.SetDepthTestActive(false);
-		gfx.SetCullActive(false);
-		gfx.SetTexture(0, pTex);
-
-		//Draw a quad that samples the texture
-		gfx.DrawQuad(cVector3f(0, 0, 0), cVector2f((float)lW, (float)lH), cColor(1, 1, 1, 1));
-
-		gfx.SetTexture(0, NULL);
-		gfx.WaitAndFinishRendering();
-		gfx.ReadBackBuffer(vPixels);
-
-		//Based on actual output, the mapping is:
-		//buffer y=lH-3 -> Red(u=0), Green(u=1)
-		//buffer y=2 -> Blue(u=0), Yellow(u=1)
-		bool bTL = CheckPixel(vPixels, lW, lH, 2, lH-3, 255, 0, 0, 255, 10);     //Red
-		bool bTR = CheckPixel(vPixels, lW, lH, lW-3, lH-3, 0, 255, 0, 255, 10);  //Green
-		bool bBL = CheckPixel(vPixels, lW, lH, 2, 2, 0, 0, 255, 255, 10);        //Blue
-		bool bBR = CheckPixel(vPixels, lW, lH, lW-3, 2, 255, 255, 0, 255, 10);   //Yellow
-		Check(bTL && bTR && bBL && bBR, "texture sampling");
-		if(!(bTL && bTR && bBL && bBR))
-		{
-			printf("  TL(buf lH-3): %d,%d,%d,%d TR: %d,%d,%d,%d BL(buf 2): %d,%d,%d,%d BR: %d,%d,%d,%d\n",
-				   vPixels[((lH-3)*lW+2)*4], vPixels[((lH-3)*lW+2)*4+1], vPixels[((lH-3)*lW+2)*4+2], vPixels[((lH-3)*lW+2)*4+3],
-				   vPixels[((lH-3)*lW+lW-3)*4], vPixels[((lH-3)*lW+lW-3)*4+1], vPixels[((lH-3)*lW+lW-3)*4+2], vPixels[((lH-3)*lW+lW-3)*4+3],
-				   vPixels[(2*lW+2)*4], vPixels[(2*lW+2)*4+1], vPixels[(2*lW+2)*4+2], vPixels[(2*lW+2)*4+3],
-				   vPixels[(2*lW+lW-3)*4], vPixels[(2*lW+lW-3)*4+1], vPixels[(2*lW+lW-3)*4+2], vPixels[(2*lW+lW-3)*4+3]);
-		}
-
-		hplDelete(pTex);
-	}
-
-	//////////////////////////////////////////////////////////////////////////
-	// TEST 5: Render to texture through a framebuffer
-	//////////////////////////////////////////////////////////////////////////
-	{
-		//Create a render target texture
-		iTexture *pRTTex = gfx.CreateTexture("rtt", eTextureType_2D, eTextureUsage_RenderTarget);
-		pRTTex->SetSizeDownScaleLevel(0);
-		pRTTex->CreateFromRawData(cVector3l(32, 32, 1), ePixelFormat_RGBA, NULL);
-
-		iFrameBuffer *pFB = gfx.CreateFrameBuffer("test_fb");
-		pFB->SetTexture2D(0, pRTTex, 0);
-		if(!pFB->CompileAndValidate())
-		{
-			Check(false, "framebuffer compile");
-		}
-		else
-		{
-			//Render to the framebuffer
-			gfx.SetCurrentFrameBuffer(pFB);
-			gfx.SetClearColor(cColor(1, 0, 1, 1));  //Magenta
-			gfx.ClearFrameBuffer(eClearFrameBufferFlag_Color);
-
-			//Draw a cyan quad in the center
-			gfx.SetIdentityMatrix(eMatrix_Projection);
-			gfx.SetOrthoProjection(cVector2f(32, 32), -1.0f, 1.0f);
-			gfx.SetIdentityMatrix(eMatrix_ModelView);
-			gfx.SetDepthTestActive(false);
-			gfx.SetCullActive(false);
-			gfx.SetTexture(0, NULL);
-			gfx.DrawQuad(cVector3f(8, 8, 0), cVector2f(16, 16), cColor(0, 1, 1, 1));
-
-			//Switch back to the back buffer and sample the texture
-			gfx.SetCurrentFrameBuffer(NULL);
-			gfx.SetClearColor(cColor(0, 0, 0, 1));
-			gfx.ClearFrameBuffer(eClearFrameBufferFlag_Color);
-
-			gfx.SetIdentityMatrix(eMatrix_Projection);
-			gfx.SetOrthoProjection(cVector2f((float)lW, (float)lH), -1.0f, 1.0f);
-			gfx.SetTexture(0, pRTTex);
-			gfx.DrawQuad(cVector3f(0, 0, 0), cVector2f((float)lW, (float)lH), cColor(1, 1, 1, 1));
-
-			gfx.SetTexture(0, NULL);
-			gfx.WaitAndFinishRendering();
-			gfx.ReadBackBuffer(vPixels);
-
-			//Corner should be magenta, center should be cyan
-			bool bCorner = CheckPixel(vPixels, lW, lH, 2, 2, 255, 0, 255, 255, 10);
-			bool bCenter = CheckPixel(vPixels, lW, lH, lW/2, lH/2, 0, 255, 255, 255, 10);
-			Check(bCorner && bCenter, "render to texture + sample");
-			if(!bCorner) printf("  Corner: %d %d %d %d (expected 255 0 255 255)\n",
-				vPixels[(2*lW+2)*4], vPixels[(2*lW+2)*4+1], vPixels[(2*lW+2)*4+2], vPixels[(2*lW+2)*4+3]);
-			if(!bCenter) printf("  Center: %d %d %d %d (expected 0 255 255 255)\n",
-				vPixels[(lH/2*lW+lW/2)*4], vPixels[(lH/2*lW+lW/2)*4+1], vPixels[(lH/2*lW+lW/2)*4+2], vPixels[(lH/2*lW+lW/2)*4+3]);
-		}
-
-		hplDelete(pFB);
-		hplDelete(pRTTex);
-	}
-
-	//////////////////////////////////////////////////////////////////////////
-	// TEST 6: Occlusion query
-	//////////////////////////////////////////////////////////////////////////
-	{
-		gfx.SetClearColor(cColor(0, 0, 0, 1));
-		gfx.ClearFrameBuffer(eClearFrameBufferFlag_Color | eClearFrameBufferFlag_Depth);
-
-		gfx.SetIdentityMatrix(eMatrix_Projection);
-		gfx.SetOrthoProjection(cVector2f((float)lW, (float)lH), -1.0f, 1.0f);
-		gfx.SetIdentityMatrix(eMatrix_ModelView);
-		gfx.SetDepthTestActive(true);
-		gfx.SetDepthTestFunc(eDepthTestFunc_LessOrEqual);
-		gfx.SetDepthWriteActive(true);
-		gfx.SetCullActive(false);
-		gfx.SetTexture(0, NULL);
-
-		iOcclusionQuery *pQueryVisible = gfx.CreateOcclusionQuery();
-		iOcclusionQuery *pQueryHidden = gfx.CreateOcclusionQuery();
-
-		//With the depth conversion, larger z = smaller depth = closer
-		//Draw blocker at z=0.5 (medium depth)
-		tVertexVec vBlocker(3);
-		vBlocker[0].pos = cVector3f(0, 0, 0.5f);
-		vBlocker[0].col = cColor(1, 0, 0, 1);
-		vBlocker[1].pos = cVector3f((float)lW, 0, 0.5f);
-		vBlocker[1].col = cColor(1, 0, 0, 1);
-		vBlocker[2].pos = cVector3f(0, (float)lH, 0.5f);
-		vBlocker[2].col = cColor(1, 0, 0, 1);
-		gfx.DrawTriangle(vBlocker);
-
-		//Query a visible triangle at z=0.9 (in front - smaller depth)
-		tVertexVec vVisible(3);
-		vVisible[0].pos = cVector3f(10, 10, 0.9f);
-		vVisible[0].col = cColor(0, 1, 0, 1);
-		vVisible[1].pos = cVector3f(30, 10, 0.9f);
-		vVisible[1].col = cColor(0, 1, 0, 1);
-		vVisible[2].pos = cVector3f(10, 30, 0.9f);
-		vVisible[2].col = cColor(0, 1, 0, 1);
-
-		pQueryVisible->Begin();
-		gfx.DrawTriangle(vVisible);
-		pQueryVisible->End();
-
-		//Query a hidden triangle at z=0.0 (behind blocker - larger depth)
-		tVertexVec vHidden(3);
-		vHidden[0].pos = cVector3f(10, 10, 0.0f);
-		vHidden[0].col = cColor(0, 0, 1, 1);
-		vHidden[1].pos = cVector3f(30, 10, 0.0f);
-		vHidden[1].col = cColor(0, 0, 1, 1);
-		vHidden[2].pos = cVector3f(10, 30, 0.0f);
-		vHidden[2].col = cColor(0, 0, 1, 1);
-
-		pQueryHidden->Begin();
-		gfx.DrawTriangle(vHidden);
-		pQueryHidden->End();
-
-		pQueryVisible->FetchResults();
-		pQueryHidden->FetchResults();
-
-		unsigned int lVisibleSamples = pQueryVisible->GetSampleCount();
-		unsigned int lHiddenSamples = pQueryHidden->GetSampleCount();
-
-		Check(lVisibleSamples > 0, "occlusion query visible");
-		Check(lHiddenSamples == 0, "occlusion query hidden");
-		if(lVisibleSamples == 0) printf("  Visible samples: %u (expected > 0)\n", lVisibleSamples);
-		if(lHiddenSamples != 0) printf("  Hidden samples: %u (expected 0)\n", lHiddenSamples);
-
-		hplDelete(pQueryVisible);
-		hplDelete(pQueryHidden);
-	}
-
-	//////////////////////////////////////////////////////////////////////////
-	// TEST 7: Depth test
-	//////////////////////////////////////////////////////////////////////////
-	{
-		gfx.SetClearColor(cColor(0, 0, 0, 1));
-		gfx.SetClearDepth(1.0f);
-		gfx.ClearFrameBuffer(eClearFrameBufferFlag_Color | eClearFrameBufferFlag_Depth);
-
-		gfx.SetIdentityMatrix(eMatrix_Projection);
-		gfx.SetOrthoProjection(cVector2f((float)lW, (float)lH), -1.0f, 1.0f);
-		gfx.SetIdentityMatrix(eMatrix_ModelView);
-		gfx.SetDepthTestActive(true);
-		gfx.SetDepthTestFunc(eDepthTestFunc_LessOrEqual);
-		gfx.SetDepthWriteActive(true);
-		gfx.SetCullActive(false);
-		gfx.SetTexture(0, NULL);
-
-		//With the GL-to-Vulkan depth conversion, larger z values map to smaller depth buffer values
-		//So z=0.5 is "in front" of z=0 in terms of depth test
-		//Draw blue first (farther)
-		gfx.DrawQuad(cVector3f(0, 0, 0.0f), cVector2f((float)lW, (float)lH), cColor(0, 0, 1, 1));
-
-		//Draw red second (closer in Vulkan depth)
-		gfx.DrawQuad(cVector3f(0, 0, 0.5f), cVector2f((float)lW, (float)lH), cColor(1, 0, 0, 1));
-
-		gfx.WaitAndFinishRendering();
-		gfx.ReadBackBuffer(vPixels);
-
-		//All pixels should be red (red occludes blue due to smaller depth value)
-		bool bRed = CheckPixel(vPixels, lW, lH, lW/2, lH/2, 255, 0, 0, 255, 10);
-		Check(bRed, "depth test (red in front of blue)");
-		if(!bRed) printf("  Center pixel: %d %d %d %d (expected 255 0 0 255)\n",
-			vPixels[(lH/2*lW+lW/2)*4], vPixels[(lH/2*lW+lW/2)*4+1], vPixels[(lH/2*lW+lW/2)*4+2], vPixels[(lH/2*lW+lW/2)*4+3]);
-		
-		//Now draw green at z=0.8 (even closer), should appear
-		gfx.DrawQuad(cVector3f(10, 10, 0.8f), cVector2f(20, 20), cColor(0, 1, 0, 1));
-
-		gfx.WaitAndFinishRendering();
-		gfx.ReadBackBuffer(vPixels);
-
-		//Green should be visible
-		bool bGreen = CheckPixel(vPixels, lW, lH, 20, lH-20, 0, 255, 0, 255, 10);
-		Check(bGreen, "depth test (green in front of red)");
-		if(!bGreen) printf("  Green area pixel: %d %d %d %d (expected 0 255 0 255)\n",
-			vPixels[((lH-20)*lW+20)*4], vPixels[((lH-20)*lW+20)*4+1], vPixels[((lH-20)*lW+20)*4+2], vPixels[((lH-20)*lW+20)*4+3]);
-	}
-
-	//////////////////////////////////////////////////////////////////////////
-	// TEST 8: Stencil test
-	//////////////////////////////////////////////////////////////////////////
-	{
-		gfx.SetClearColor(cColor(0, 0, 0, 1));
-		gfx.SetClearDepth(1.0f);
-		gfx.SetClearStencil(0);
-		gfx.ClearFrameBuffer(eClearFrameBufferFlag_Color | eClearFrameBufferFlag_Depth | eClearFrameBufferFlag_Stencil);
-
-		gfx.SetIdentityMatrix(eMatrix_Projection);
-		gfx.SetOrthoProjection(cVector2f((float)lW, (float)lH), -1.0f, 1.0f);
-		gfx.SetIdentityMatrix(eMatrix_ModelView);
-		gfx.SetDepthTestActive(false);
-		gfx.SetCullActive(false);
-		gfx.SetTexture(0, NULL);
-
-		//Pass 1: write 1 to stencil where we draw a triangle (top-left half of screen)
-		gfx.SetColorWriteActive(false, false, false, false);
-		gfx.SetStencilActive(true);
-		gfx.SetStencilWriteMask(0xFF);
-		gfx.SetStencil(eStencilFunc_Always, 1, 0xFF, eStencilOp_Replace, eStencilOp_Replace, eStencilOp_Replace);
-
-		tVertexVec vStencilMask(3);
-		vStencilMask[0].pos = cVector3f(0, 0, 0);
-		vStencilMask[0].col = cColor(1, 1, 1, 1);
-		vStencilMask[1].pos = cVector3f((float)lW, 0, 0);
-		vStencilMask[1].col = cColor(1, 1, 1, 1);
-		vStencilMask[2].pos = cVector3f(0, (float)lH, 0);
-		vStencilMask[2].col = cColor(1, 1, 1, 1);
-		gfx.DrawTriangle(vStencilMask);
-
-		//Pass 2: draw a full-screen quad, but only where stencil == 1
-		gfx.SetColorWriteActive(true, true, true, true);
-		gfx.SetStencil(eStencilFunc_Equal, 1, 0xFF, eStencilOp_Keep, eStencilOp_Keep, eStencilOp_Keep);
-
-		gfx.DrawQuad(cVector3f(0, 0, 0), cVector2f((float)lW, (float)lH), cColor(0, 1, 0, 1));
-
-		gfx.SetStencilActive(false);
-		gfx.WaitAndFinishRendering();
-		gfx.ReadBackBuffer(vPixels);
-
-		//Inside the stencil mask: screen top-left -> buffer top (y=lH-10)
-		bool bInMask = CheckPixel(vPixels, lW, lH, 10, lH-15, 0, 255, 0, 255, 10);
-		//Outside the stencil mask: screen bottom-right -> buffer bottom (y=5)
-		bool bOutMask = CheckPixel(vPixels, lW, lH, lW-5, 5, 0, 0, 0, 255);
-		Check(bInMask && bOutMask, "stencil test");
-		if(!bInMask) printf("  In-mask pixel: %d %d %d %d (expected 0 255 0 255)\n",
-			vPixels[((lH-15)*lW+10)*4], vPixels[((lH-15)*lW+10)*4+1], vPixels[((lH-15)*lW+10)*4+2], vPixels[((lH-15)*lW+10)*4+3]);
-		if(!bOutMask) printf("  Out-mask pixel: %d %d %d %d (expected 0 0 0 255)\n",
-			vPixels[(5*lW+lW-5)*4], vPixels[(5*lW+lW-5)*4+1], vPixels[(5*lW+lW-5)*4+2], vPixels[(5*lW+lW-5)*4+3]);
-	}
-
-	//////////////////////////////////////////////////////////////////////////
-	// Validation errors
-	//////////////////////////////////////////////////////////////////////////
-	int lValidationErrors = gfx.GetDevice()->GetValidationErrorCount();
+	TestClearAndDraw();
+	TestCulling();
+	TestTextures();
+	TestFrameBuffer();
+	TestDepthAndStencil();
+	TestOcclusionQueries();
+	TestVertexBuffers();
+	TestBatchAndLines();
+	TestProgram();
+	TestManyFrames();
+
+	int lValidationErrors = gpGfx->GetDevice()->GetValidationErrorCount();
 	printf("Validation errors: %d\n", lValidationErrors);
-	Check(lValidationErrors == 0, "no validation errors");
+	Check(lValidationErrors==0, "no validation errors");
 
-	printf(glFailed == 0 ? "ALL PASSED\n" : "%d FAILED\n", glFailed);
-	return glFailed == 0 ? 0 : 1;
+	hplDelete(gpGfx);
+
+	if(glFailures==0)	printf("ALL PASSED\n");
+	else				printf("%d FAILED\n", glFailures);
+	return glFailures==0 ? 0 : 1;
 }

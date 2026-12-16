@@ -50,7 +50,7 @@ namespace hpl {
 	static const VkComponentSwizzle k0 = VK_COMPONENT_SWIZZLE_ZERO;
 	static const VkComponentSwizzle k1 = VK_COMPONENT_SWIZZLE_ONE;
 
-	bool GetVulkanFormatInfo(ePixelFormat aFormat, cVulkanFormatInfo *apInfo, VkFormat aDepthStencilFormat)
+	bool GetVulkanFormatInfo(ePixelFormat aFormat, cVulkanFormatInfo *apInfo)
 	{
 		cVulkanFormatInfo& info = *apInfo;
 		info.mSwizzle = MakeSwizzle(kR,kG,kB,kA);
@@ -151,7 +151,6 @@ namespace hpl {
 		mpGfx = static_cast<cLowLevelGraphicsVulkan*>(apLowLevelGraphics);
 		mbContainsData = false;
 		mbDepth = false;
-		mlTextureIndex = 0;
 		mfTimeCount = 0;
 		mfTimeDir = 1;
 	}
@@ -276,7 +275,7 @@ namespace hpl {
 		if(alLevel >= image.mlMipLevels) return;
 
 		cVulkanFormatInfo info;
-		if(GetVulkanFormatInfo(aPixelFormat, &info, mpGfx->GetDepthStencilFormat())==false || info.mFormat != image.mFormat)
+		if(GetVulkanFormatInfo(aPixelFormat, &info)==false || info.mFormat != image.mFormat)
 		{
 			Warning("Texture '%s': SetRawData with a format that does not match the texture\n", msName.c_str());
 			return;
@@ -294,8 +293,6 @@ namespace hpl {
 		VkCommandBuffer cmd = mpGfx->GetCommandBuffer();
 		cVulkanRingAlloc staging = mpGfx->AllocRing(lBytes, 16);
 		ConvertPixels(info, (const unsigned char*)apData, lPixels, (unsigned char*)staging.mpData);
-
-		mpGfx->FullBarrier();
 
 		VkBufferImageCopy region = {};
 		region.bufferOffset = staging.mlOffset;
@@ -496,10 +493,12 @@ namespace hpl {
 
 	void cVulkanTexture::AutoGenerateMipmaps()
 	{
-		if(mbUseMipMaps==false || mbContainsData==false) return;
+		if(mbUseMipMaps==false || mbContainsData==false || mbDepth) return;
+		if(mvImages[0].mlMipLevels <= 1) return;
 
 		mpGfx->EndRendering();
-		GenerateMipmapsNow(mpGfx->GetCommandBuffer());
+		VkCommandBuffer cmd = mpGfx->GetCommandBuffer();
+		for(size_t i=0; i<mvImages.size(); ++i) GenerateMipmaps(cmd, mvImages[i]);
 	}
 
 	//-----------------------------------------------------------------------
@@ -526,7 +525,7 @@ namespace hpl {
 		cVulkanImage& image = mvImages[0];
 
 		int lKey = alMipLevel*1024 + alLayer;
-		std::map<int, VkImageView>::iterator it = image.m_mapAttachmentViews.find(lKey);
+		tVulkanImageViewMapIt it = image.m_mapAttachmentViews.find(lKey);
 		if(it != image.m_mapAttachmentViews.end()) return it->second;
 
 		VkImageViewCreateInfo viewInfo = {};
@@ -546,7 +545,7 @@ namespace hpl {
 			Error("Could not create attachment view for texture '%s'\n", msName.c_str());
 			return VK_NULL_HANDLE;
 		}
-		image.m_mapAttachmentViews.insert(std::map<int, VkImageView>::value_type(lKey, view));
+		image.m_mapAttachmentViews.insert(tVulkanImageViewMap::value_type(lKey, view));
 		return view;
 	}
 
@@ -622,49 +621,6 @@ namespace hpl {
 		case eTextureType_3D:		return eVulkanSamplerType_3D;
 		}
 		return eVulkanSamplerType_2D;
-	}
-
-	//-----------------------------------------------------------------------
-
-	void cVulkanTexture::GenerateMipmapsNow(VkCommandBuffer aCmd)
-	{
-		if(mbDepth) return;
-
-		for(size_t img=0; img<mvImages.size(); ++img)
-		{
-			cVulkanImage& image = mvImages[img];
-			if(image.mlMipLevels <= 1) continue;
-
-			VkFormatProperties props;
-			vkGetPhysicalDeviceFormatProperties(mpGfx->GetDevice()->GetPhysicalDevice(), image.mFormat, &props);
-			VkFilter filter = (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-
-			int lW = mvSize.x, lH = mvSize.y, lD = mType == eTextureType_3D ? mvSize.z : 1;
-			for(int level=1; level<image.mlMipLevels; ++level)
-			{
-				//Previous level (rendered, uploaded or blitted) must be done
-				mpGfx->FullBarrier();
-
-				int lNextW = lW > 1 ? lW/2 : 1;
-				int lNextH = lH > 1 ? lH/2 : 1;
-				int lNextD = lD > 1 ? lD/2 : 1;
-
-				VkImageBlit blit = {};
-				blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-				blit.srcSubresource.mipLevel = level-1;
-				blit.srcSubresource.baseArrayLayer = 0;
-				blit.srcSubresource.layerCount = image.mlLayers;
-				blit.srcOffsets[1].x = lW; blit.srcOffsets[1].y = lH; blit.srcOffsets[1].z = lD;
-				blit.dstSubresource = blit.srcSubresource;
-				blit.dstSubresource.mipLevel = level;
-				blit.dstOffsets[1].x = lNextW; blit.dstOffsets[1].y = lNextH; blit.dstOffsets[1].z = lNextD;
-
-				vkCmdBlitImage(aCmd, image.mImage, VK_IMAGE_LAYOUT_GENERAL, image.mImage, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, filter);
-
-				lW = lNextW; lH = lNextH; lD = lNextD;
-			}
-		}
-		mpGfx->FullBarrier();
 	}
 
 	//-----------------------------------------------------------------------
@@ -838,7 +794,7 @@ namespace hpl {
 		cVulkanImage& image = mvImages[alIdx];
 
 		cVulkanFormatInfo info;
-		if(GetVulkanFormatInfo(aFormat, &info, mpGfx->GetDepthStencilFormat())==false)
+		if(GetVulkanFormatInfo(aFormat, &info)==false)
 		{
 			Error("Texture '%s' has a pixel format (%d) the Vulkan backend does not support\n", msName.c_str(), aFormat);
 			return false;
@@ -994,125 +950,79 @@ namespace hpl {
 		cVulkanImage& image = mvImages[alIdx];
 
 		cVulkanFormatInfo info;
-		GetVulkanFormatInfo(mPixelFormat, &info, mpGfx->GetDepthStencilFormat());
-
-		bool bHasData = false;
-		for(size_t i=0; i<avData.size(); ++i) if(avData[i]) bHasData = true;
+		GetVulkanFormatInfo(mPixelFormat, &info);
+		VkImageAspectFlags aspect = info.mbDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 
 		////////////////////////////////
-		// Staging buffer with all levels and faces
+		// Set up where each level and face goes in the staging buffer
 		std::vector<VkBufferImageCopy> vRegions;
-		VkDeviceSize lTotal = 0;
-		std::vector<VkDeviceSize> vOffsets(avData.size());
+		std::vector<int> vRegionData;	//Index in avData for each region
+		VkDeviceSize lTotalSize = 0;
 
-		int lUploadLevels = alLevels < image.mlMipLevels ? alLevels : image.mlMipLevels;
+		int lUploadLevels = cMath::Min(alLevels, image.mlMipLevels);
 		for(int face=0; face<alFaces; ++face)
+		for(int level=0; level<lUploadLevels; ++level)
 		{
-			cVector3l vSize = mvSize;
-			for(int level=0; level<alLevels; ++level)
-			{
-				int lIdx = face*alLevels + level;
-				int lW = vSize.x > 0 ? vSize.x : 1;
-				int lH = vSize.y > 0 ? vSize.y : 1;
-				int lD = (mType == eTextureType_3D && vSize.z > 0) ? vSize.z : 1;
-				if(mType == eTextureType_1D) lH = 1;
+			int lDataIdx = face*alLevels + level;
+			if(avData[lDataIdx]==NULL) continue;
 
-				if(avData[lIdx] && level < lUploadLevels)
-				{
-					VkDeviceSize lBytes = info.mlDstBytes ? (VkDeviceSize)lW*lH*lD*info.mlDstBytes : (VkDeviceSize)avDataSize[lIdx];
-					lTotal = (lTotal + 15) & ~(VkDeviceSize)15;
-					vOffsets[lIdx] = lTotal;
+			VkBufferImageCopy region = {};
+			region.bufferOffset = lTotalSize;
+			region.imageSubresource.aspectMask = aspect;
+			region.imageSubresource.mipLevel = level;
+			region.imageSubresource.baseArrayLayer = face;
+			region.imageSubresource.layerCount = 1;
+			region.imageExtent.width = cMath::Max(mvSize.x >> level, 1);
+			region.imageExtent.height = mType == eTextureType_1D ? 1 : cMath::Max(mvSize.y >> level, 1);
+			region.imageExtent.depth = mType == eTextureType_3D ? cMath::Max(mvSize.z >> level, 1) : 1;
+			vRegions.push_back(region);
+			vRegionData.push_back(lDataIdx);
 
-					VkBufferImageCopy region = {};
-					region.bufferOffset = lTotal;
-					region.imageSubresource.aspectMask = info.mbDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-					region.imageSubresource.mipLevel = level;
-					region.imageSubresource.baseArrayLayer = face;
-					region.imageSubresource.layerCount = 1;
-					region.imageExtent.width = lW;
-					region.imageExtent.height = lH;
-					region.imageExtent.depth = lD;
-					vRegions.push_back(region);
-
-					lTotal += lBytes;
-				}
-
-				vSize.x >>= 1; vSize.y >>= 1; vSize.z >>= 1;
-			}
+			VkDeviceSize lPixels = (VkDeviceSize)region.imageExtent.width * region.imageExtent.height * region.imageExtent.depth;
+			lTotalSize += info.mlDstBytes ? lPixels*info.mlDstBytes : avDataSize[lDataIdx];
+			lTotalSize = (lTotalSize + 15) & ~(VkDeviceSize)15;
 		}
 
+		////////////////////////////////
+		// Fill the staging buffer
 		VkBuffer stagingBuffer = VK_NULL_HANDLE;
-		VmaAllocation stagingAlloc = NULL;
-		if(lTotal > 0)
+		void *pStagingAlloc = NULL;
+		if(vRegions.empty()==false)
 		{
-			VkBufferCreateInfo bufferInfo = {};
-			bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-			bufferInfo.size = lTotal;
-			bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-
-			VmaAllocationCreateInfo allocInfo = {};
-			allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-			allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-
-			VmaAllocationInfo mapped;
-			if(vmaCreateBuffer(pDevice->GetAllocator(), &bufferInfo, &allocInfo, &stagingBuffer, &stagingAlloc, &mapped) != VK_SUCCESS)
+			void *pStagingData = NULL;
+			if(pDevice->CreateMappedBuffer(lTotalSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false, &stagingBuffer, &pStagingAlloc, &pStagingData)==false)
 			{
 				Error("Could not create staging buffer for texture '%s'\n", msName.c_str());
 				return false;
 			}
 
-			unsigned char *pStaging = (unsigned char*)mapped.pMappedData;
-			for(int face=0; face<alFaces; ++face)
+			for(size_t i=0; i<vRegions.size(); ++i)
 			{
-				cVector3l vSize = mvSize;
-				for(int level=0; level<alLevels; ++level)
-				{
-					int lIdx = face*alLevels + level;
-					if(avData[lIdx] && level < lUploadLevels)
-					{
-						int lW = vSize.x > 0 ? vSize.x : 1;
-						int lH = (mType == eTextureType_1D) ? 1 : (vSize.y > 0 ? vSize.y : 1);
-						int lD = (mType == eTextureType_3D && vSize.z > 0) ? vSize.z : 1;
-						if(info.mlDstBytes)
-							ConvertPixels(info, avData[lIdx], lW*lH*lD, pStaging + vOffsets[lIdx]);
-						else
-							memcpy(pStaging + vOffsets[lIdx], avData[lIdx], avDataSize[lIdx]);
-					}
-					vSize.x >>= 1; vSize.y >>= 1; vSize.z >>= 1;
-				}
+				const VkExtent3D& extent = vRegions[i].imageExtent;
+				const unsigned char *pSrc = avData[vRegionData[i]];
+				unsigned char *pDst = (unsigned char*)pStagingData + vRegions[i].bufferOffset;
+
+				if(info.mlDstBytes)	ConvertPixels(info, pSrc, extent.width*extent.height*extent.depth, pDst);
+				else				memcpy(pDst, pSrc, avDataSize[vRegionData[i]]);
 			}
-			vmaFlushAllocation(pDevice->GetAllocator(), stagingAlloc, 0, VK_WHOLE_SIZE);
 		}
 
 		////////////////////////////////
 		// Record and submit right away, the image is new so nothing recorded can be using it
 		VkCommandBuffer cmd = pDevice->BeginSingleTimeCommands();
 
-		VkImageAspectFlags aspect = info.mbDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-		VkImageMemoryBarrier2 barrier = {};
-		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-		barrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
-		barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-		barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-		barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-		barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		barrier.image = image.mImage;
-		barrier.subresourceRange.aspectMask = aspect;
-		barrier.subresourceRange.levelCount = image.mlMipLevels;
-		barrier.subresourceRange.layerCount = image.mlLayers;
+		cVulkanDevice::TransitionImage(	cmd, image.mImage, aspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+										VK_PIPELINE_STAGE_2_NONE, 0,
+										VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
-		VkDependencyInfo dep = {};
-		dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-		dep.imageMemoryBarrierCount = 1;
-		dep.pImageMemoryBarriers = &barrier;
-		vkCmdPipelineBarrier2(cmd, &dep);
-
-		//Images with no data start cleared (OpenGL leaves them undefined, zero is safer)
-		if(bHasData==false)
+		if(vRegions.empty()==false)
 		{
-			VkImageSubresourceRange range = barrier.subresourceRange;
+			vkCmdCopyBufferToImage(cmd, stagingBuffer, image.mImage, VK_IMAGE_LAYOUT_GENERAL, (unsigned int)vRegions.size(), &vRegions[0]);
+		}
+		//Images with no data start cleared (OpenGL leaves them undefined, zero is safer)
+		else
+		{
+			VkImageSubresourceRange range = { aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS };
 			if(info.mbDepth)
 			{
 				VkClearDepthStencilValue clear = { 1.0f, 0 };
@@ -1124,70 +1034,45 @@ namespace hpl {
 				vkCmdClearColorImage(cmd, image.mImage, VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
 			}
 		}
+		cVulkanDevice::AddFullBarrier(cmd);
 
-		if(vRegions.empty()==false)
-		{
-			vkCmdCopyBufferToImage(cmd, stagingBuffer, image.mImage, VK_IMAGE_LAYOUT_GENERAL, (unsigned int)vRegions.size(), &vRegions[0]);
-		}
-
-		//Mipmaps for this image
-		if(abGenerateMips && image.mlMipLevels > 1)
-		{
-			VkFormatProperties props;
-			vkGetPhysicalDeviceFormatProperties(pDevice->GetPhysicalDevice(), image.mFormat, &props);
-			VkFilter filter = (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-
-			int lW = mvSize.x, lH = mType == eTextureType_1D ? 1 : mvSize.y;
-			for(int level=1; level<image.mlMipLevels; ++level)
-			{
-				VkMemoryBarrier2 memBarrier = {};
-				memBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-				memBarrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-				memBarrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-				memBarrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-				memBarrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
-				VkDependencyInfo memDep = {};
-				memDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-				memDep.memoryBarrierCount = 1;
-				memDep.pMemoryBarriers = &memBarrier;
-				vkCmdPipelineBarrier2(cmd, &memDep);
-
-				int lNextW = lW > 1 ? lW/2 : 1;
-				int lNextH = lH > 1 ? lH/2 : 1;
-
-				VkImageBlit blit = {};
-				blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-				blit.srcSubresource.mipLevel = level-1;
-				blit.srcSubresource.layerCount = image.mlLayers;
-				blit.srcOffsets[1].x = lW; blit.srcOffsets[1].y = lH; blit.srcOffsets[1].z = 1;
-				blit.dstSubresource = blit.srcSubresource;
-				blit.dstSubresource.mipLevel = level;
-				blit.dstOffsets[1].x = lNextW; blit.dstOffsets[1].y = lNextH; blit.dstOffsets[1].z = 1;
-				vkCmdBlitImage(cmd, image.mImage, VK_IMAGE_LAYOUT_GENERAL, image.mImage, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, filter);
-
-				lW = lNextW; lH = lNextH;
-			}
-		}
-
-		//Make the writes visible to everything
-		VkMemoryBarrier2 endBarrier = {};
-		endBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-		endBarrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-		endBarrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-		endBarrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-		endBarrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-		VkDependencyInfo endDep = {};
-		endDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-		endDep.memoryBarrierCount = 1;
-		endDep.pMemoryBarriers = &endBarrier;
-		vkCmdPipelineBarrier2(cmd, &endDep);
+		if(abGenerateMips && info.mbDepth==false) GenerateMipmaps(cmd, image);
 
 		pDevice->EndSingleTimeCommands(cmd);
-
-		if(stagingBuffer) vmaDestroyBuffer(pDevice->GetAllocator(), stagingBuffer, stagingAlloc);
+		pDevice->DestroyBuffer(stagingBuffer, pStagingAlloc);
 
 		mbContainsData = true;
 		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanTexture::GenerateMipmaps(VkCommandBuffer aCmd, cVulkanImage& aImage)
+	{
+		VkFormatProperties props;
+		vkGetPhysicalDeviceFormatProperties(mpGfx->GetDevice()->GetPhysicalDevice(), aImage.mFormat, &props);
+		VkFilter filter = (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+
+		VkOffset3D srcSize = { mvSize.x, mType == eTextureType_1D ? 1 : mvSize.y, mType == eTextureType_3D ? mvSize.z : 1 };
+		for(int level=1; level<aImage.mlMipLevels; ++level)
+		{
+			VkOffset3D dstSize = { cMath::Max(srcSize.x/2, 1), cMath::Max(srcSize.y/2, 1), cMath::Max(srcSize.z/2, 1) };
+
+			VkImageBlit blit = {};
+			blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			blit.srcSubresource.mipLevel = level-1;
+			blit.srcSubresource.layerCount = aImage.mlLayers;
+			blit.srcOffsets[1] = srcSize;
+			blit.dstSubresource = blit.srcSubresource;
+			blit.dstSubresource.mipLevel = level;
+			blit.dstOffsets[1] = dstSize;
+			vkCmdBlitImage(aCmd, aImage.mImage, VK_IMAGE_LAYOUT_GENERAL, aImage.mImage, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, filter);
+
+			//The next level reads from this one
+			cVulkanDevice::AddFullBarrier(aCmd);
+
+			srcSize = dstSize;
+		}
 	}
 
 	//-----------------------------------------------------------------------
@@ -1198,7 +1083,7 @@ namespace hpl {
 		for(size_t i=0; i<mvImages.size(); ++i)
 		{
 			cVulkanImage& image = mvImages[i];
-			for(std::map<int, VkImageView>::iterator it = image.m_mapAttachmentViews.begin(); it != image.m_mapAttachmentViews.end(); ++it)
+			for(tVulkanImageViewMapIt it = image.m_mapAttachmentViews.begin(); it != image.m_mapAttachmentViews.end(); ++it)
 			{
 				pDevice->DeferDelete(eVulkanDeferredType_ImageView, (unsigned long long)it->second);
 			}

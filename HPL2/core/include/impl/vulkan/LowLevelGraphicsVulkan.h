@@ -43,6 +43,12 @@ namespace hpl {
 	class cVulkanProgram;
 	class cVulkanFrameBuffer;
 	class cVulkanVertexBuffer;
+	class cVulkanDepthStencilBuffer;
+
+	//-----------------------------------------
+
+	//Sample count for queries that have no result, must be above any visibility limit the engine uses
+	#define kVulkanQuerySamplesVisible 0xFFFF
 
 	//-----------------------------------------
 
@@ -129,6 +135,8 @@ namespace hpl {
 	class cVulkanBackBuffer
 	{
 	public:
+		cVulkanBackBuffer();
+
 		VkImage mColorImage;
 		void *mpColorAlloc;
 		VkImageView mColorView;
@@ -137,6 +145,37 @@ namespace hpl {
 		VkImageView mDepthView;
 		cVector2l mvSize;
 	};
+
+	//-----------------------------------------
+
+	/**
+	 * What is being rendered to, set up when rendering begins.
+	 */
+	class cVulkanRenderTarget
+	{
+	public:
+		cVulkanRenderTarget();
+
+		int mlColorNum;
+		VkImageView mvColorView[kMaxDrawColorBuffers];
+		VkFormat mvColorFormat[kMaxDrawColorBuffers];
+		VkImageView mDepthView;
+		VkImageView mStencilView;
+		VkFormat mDepthFormat;
+		VkFormat mStencilFormat;
+		cVector2l mvSize;		//Smallest attachment
+	};
+
+	//-----------------------------------------
+
+	typedef std::map<cVulkanPipelineKey, VkPipeline> tVulkanPipelineMap;
+	typedef tVulkanPipelineMap::iterator tVulkanPipelineMapIt;
+
+	typedef std::map<cVulkanSamplerKey, VkSampler> tVulkanSamplerMap;
+	typedef tVulkanSamplerMap::iterator tVulkanSamplerMapIt;
+
+	typedef std::map<unsigned int, cVulkanProgram*> tVulkanProgramMap;
+	typedef tVulkanProgramMap::iterator tVulkanProgramMapIt;
 
 	//-----------------------------------------
 
@@ -320,13 +359,18 @@ namespace hpl {
 		 */
 		void FullBarrier();
 		/**
-		 * Submits what is recorded so far and waits for it. Used to get query results.
+		 * Submits what is recorded so far and waits for it. Used for readbacks.
 		 */
 		void FlushAndWait();
 
 		cVulkanRingAlloc AllocRing(VkDeviceSize alSize, VkDeviceSize alAlign=16);
 		/**
-		 * Changes every time ring memory is reused, so data stored in it must be written again.
+		 * Copies indices to the ring. Quads and line loops do not exist in Vulkan, so they are converted and
+		 * apDrawType changed. apIndexNum is set to the number of indices to draw, may be 0.
+		 */
+		cVulkanRingAlloc AllocIndices(const unsigned int *apIndices, int alCount, eVertexBufferDrawType *apDrawType, int *apIndexNum);
+		/**
+		 * Changes every time ring memory is reused, so data stored in it must be written again. Never 0.
 		 */
 		unsigned long long GetRingGeneration(){ return mlRingGeneration;}
 
@@ -343,14 +387,17 @@ namespace hpl {
 		void OnTextureDestroyed(cVulkanTexture *apTexture);
 		void OnFrameBufferDestroyed(cVulkanFrameBuffer *apFrameBuffer);
 		void OnProgramDestroyed(cVulkanProgram *apProgram);
-		void OnDepthStencilBufferDestroyed(class cVulkanDepthStencilBuffer *apBuffer);
+		void OnDepthStencilBufferDestroyed(cVulkanDepthStencilBuffer *apBuffer);
 
 		/**
 		 * Occlusion queries use slots in a pool per frame in flight. Returns false if there is no free slot.
 		 */
 		bool BeginQuery(int *apSlot, unsigned int *apFrameCount);
 		void EndQuery(int alSlot);
-		unsigned int GetQueryResult(int alSlot, unsigned int alFrameCount);
+		/**
+		 * Returns false if the GPU is not done with the query yet, never waits.
+		 */
+		bool GetQueryResult(int alSlot, unsigned int alFrameCount, unsigned int *apSampleCount);
 
 		/**
 		 * Draws with the current state. The index buffer may be NULL for non indexed draws.
@@ -363,8 +410,6 @@ namespace hpl {
 		 */
 		bool ReadBackBuffer(std::vector<unsigned char>& avPixels);
 
-		const cMatrixf& GetMatrix(eMatrix aType){ return mvMatrixStack[aType].back();}
-
 	private:
 		bool InitDevice(VkSurfaceKHR aSurface, bool abValidation);
 		bool CreateBackBuffer(int alWidth, int alHeight);
@@ -375,6 +420,7 @@ namespace hpl {
 
 		void BeginFrameIfNeeded();
 		void BeginRenderingIfNeeded();
+		void OnNewCommandBuffer();
 		void ResetRingForFrame();
 		bool CreateRingBlock(VkDeviceSize alSize, VkBuffer *apBuffer, void **apAlloc, unsigned char **apData);
 
@@ -387,15 +433,22 @@ namespace hpl {
 
 		void ImmediateBegin();
 		void ImmediateVertex(const cVector3f& avPos);
+		void ImmediateCircle(const cVector3f& avPos, float afRadius, int alAxis);
 		void ImmediateEnd(eVertexBufferDrawType aDrawType);
+		void AddBatchVertex(const cVector3f& avPos, const cColor& aColor, const cVector3f& avTex, const cVector3f *apNormal);
 		void FlushBatch(eVertexBufferDrawType aDrawType, tVtxBatchFlag aTypeFlags, bool abAutoClear);
 
+		void UpdateRenderTarget();
 		/**
-		 * Size of the area that can be rendered to (smallest attachment), and the formats for the pipeline.
+		 * The part of the render target inside the scissor. Returns false if it is empty.
 		 */
-		cVector2l GetRenderTargetSize();
-		void GetRenderTargetFormats(cVulkanPipelineKey *apKey);
+		bool GetScissorRect(VkRect2D *apRect);
 		void GetReadImage(VkImage *apImage, VkFormat *apFormat, int *apMip, int *apLayer, cVector2l *apSize);
+		/**
+		 * Copies an area of an image with 4 bytes per pixel to the CPU, waits for the GPU.
+		 */
+		bool ReadImage(	VkImage aImage, int alMip, int alLayer, const cVector2l& avPos, const cVector2l& avSize,
+						std::vector<unsigned char>& avData);
 
 		//Settings
 		cVector2l mvScreenSize;
@@ -405,7 +458,6 @@ namespace hpl {
 		float mfGammaCorrection;
 		bool mbGrab;
 		SDL_Window *mpScreen;
-		bool mbInitHasBeenRun;
 
 		//Vulkan objects
 		cVulkanDevice mDevice;
@@ -416,8 +468,8 @@ namespace hpl {
 		VkDescriptorSetLayout mDescriptorSetLayout;
 		VkPipelineLayout mPipelineLayout;
 		VkPipelineCache mPipelineCache;
-		std::map<cVulkanPipelineKey, VkPipeline> m_mapPipelines;
-		std::map<cVulkanSamplerKey, VkSampler> m_mapSamplers;
+		tVulkanPipelineMap m_mapPipelines;
+		tVulkanSamplerMap m_mapSamplers;
 		cVulkanShaderCompiler mShaderCompiler;
 		cVulkanVaryingRegistry mVaryingRegistry;
 
@@ -437,6 +489,14 @@ namespace hpl {
 		//Frame state
 		bool mbRenderingActive;
 		VkCommandBuffer mCurrentCmd;
+		bool mbWorkRecorded;			//If there is something worth submitting in the command buffer
+		cVulkanRenderTarget mRenderTarget;
+
+		//What is set in the command buffer, so it is not set again for each draw
+		cVulkanPipelineKey mLastPipelineKey;
+		VkPipeline mLastPipeline;
+		VkPipeline mBoundPipeline;
+		bool mbDynamicStateDirty;
 
 		//Occlusion queries
 		VkQueryPool mvQueryPool[kVulkanMaxFramesInFlight];
@@ -453,7 +513,7 @@ namespace hpl {
 		cVulkanTexture *mvDummyTexture[eVulkanSamplerType_LastEnum];
 
 		//Fixed function programs, by the texture types on units 0-4
-		std::map<unsigned int, cVulkanProgram*> m_mapFixedFunctionPrograms;
+		tVulkanProgramMap m_mapFixedFunctionPrograms;
 		std::vector<iGpuShader*> mvFixedFunctionShaders;
 
 		//Render state
