@@ -62,33 +62,68 @@ can run without starting the game.
 
 1. **Device and frame loop** - instance, device, queues, swapchain or offscreen target,
    per-frame command buffers and sync, clear and present.
-   *Status:* device, memory allocator, frames in flight and offscreen clear/readback done
-   (`HPL2/core/sources/impl/vulkan/VulkanDevice.cpp`). Swap chain is next.
+   *Status:* done (`VulkanDevice.cpp`, `VulkanSwapChain.cpp`, `VulkanDeviceTest`, `VulkanSwapChainTest`).
 2. **Resources** - vertex/index buffers, textures (2D, rect, cube, 3D, DXT compressed,
    mipmaps), samplers, upload staging.
+   *Status:* done (`VulkanVertexBuffer.cpp`, `VulkanTexture.cpp`).
 3. **Shaders and programs** - runtime compile, reflection, uniform setters, SPIR-V cache.
+   *Status:* done (`VulkanShaderTranslator.cpp`, `VulkanShaderCompiler.cpp`, `VulkanGpuProgram.cpp`).
 4. **Pipeline state** - blend/depth/stencil/cull/color mask/polygon offset as dynamic
    state, pipeline cache keyed by program + vertex layout + target formats.
+   *Status:* done (`LowLevelGraphicsVulkan.cpp`).
 5. **Render targets** - framebuffers, multiple render targets (G-buffer), depth/stencil,
    render-to-texture, copy to bitmap, occlusion queries.
+   *Status:* done (`VulkanFrameBuffer.cpp`, `VulkanOcclusionQuery.cpp`).
 6. **Immediate drawing** - quads, lines, batches, GUI, built-in fixed-function shaders.
+   *Status:* done (`LowLevelGraphicsVulkan.cpp`).
 7. **In-game parity** - main menu, then every map, screenshot comparison with OpenGL.
    Needs the game running.
+
+## Backend selection
+
+`main_settings.cfg` in the `[Graphics]` section:
+
+```
+<Graphics
+    ...
+    Renderer = "Vulkan"
+/>
+```
+
+Default is `"OpenGL"`. The setting is read in `LuxBase.cpp` and passed through
+`CreateHPLEngine(eHplAPI_...)` to `cSDLEngineSetup`, which creates either
+`cLowLevelGraphicsSDL` (OpenGL) or `cLowLevelGraphicsVulkan` (Vulkan).
+The compiled shader cache for the Vulkan backend lives in `vulkan_shader_cache`.
 
 ## Building and running the tests
 
 Needs the Vulkan SDK (1.3 or newer) and `vcpkg install vulkan-memory-allocator:x64-windows`.
 CMake finds the SDK through `VULKAN_SDK` or `C:/VulkanSDK/<version>`; without it the engine is
-built with OpenGL only (`HPL2_VULKAN` is turned off). The game does not use the Vulkan
-backend yet, so `Amnesia.exe` does not need `vulkan-1.dll`.
+built with OpenGL only (`HPL2_VULKAN` is turned off). When `HPL2_VULKAN` is on, the Windows
+build copies `shaderc_shared.dll` next to `Amnesia.exe`; `vulkan-1.dll` comes from the GPU
+driver (or the Vulkan SDK `Bin` folder on `PATH`).
 
 ```
-cmake --build build_win64 --config Release --target VulkanDeviceTest
+cmake --build build_win64 --config Release --target VulkanDeviceTest VulkanSwapChainTest VulkanRenderTest
 ```
 
-Run `VulkanDeviceTest.exe` with the game's DLL folder on `PATH`. It runs with the
-validation layer (if the SDK is installed), prints PASS/FAIL per check and exits with 0 when
-everything passed. Any validation error counts as a failure.
+Run the test `.exe` files with the game's DLL folder and the Vulkan SDK `Bin` folder on
+`PATH`. They run with the validation layer (if the SDK is installed), print PASS/FAIL per
+check and exit with 0 when everything passed. Any validation error counts as a failure.
+
+- `VulkanDeviceTest` - device init, memory allocator, frames in flight, clear and readback.
+- `VulkanSwapChainTest` - hidden window, swap chain, present, resize.
+- `VulkanShaderTranslatorTest <game folder> <output folder>` - translates and compiles every
+  game shader variant (writes `results.csv`).
+- `VulkanRenderTest` - offscreen renderer: clear, fixed-function triangle, culling, texture
+  sampling, render-to-texture, occlusion queries, depth test, stencil test.
+
+Known notes:
+- Depth convention: the translator converts GL clip depth with `z = (z + w) * 0.5`. With the
+  ortho projection used by the engine, **larger eye-space z values map to smaller Vulkan depth
+  values** (i.e. they are closer in a depth test). Tests account for this.
+- The Vulkan device enables `shaderDemoteToHelperInvocation` (Vulkan 1.3 feature) because
+  shaderc may emit that capability in translated shaders.
 
 ## After parity
 

@@ -34,20 +34,55 @@ This is the state of the HPL2 OpenGL-to-Vulkan port for whoever continues it.
 - `5c8a607`: GLSL 1.20 to GLSL 4.50 shader translator and shaderc compiler with a disk cache. On all game shaders, 0 real translator failures.
 - `2fa3e25`: swap chain, plus device features (push descriptors, anisotropy, and others)
 
-## Written but not built or committed
+## Done and pushed (renderer classes milestone, `fd748c1`)
 
-Nothing below has been compiled yet. **First job: build it and fix the compile errors.**
+Built, tested and committed:
 
 | File | What it is |
 |---|---|
-| `VulkanDevice.h/.cpp` (modified) | Deferred delete queue per frame (`DeferDelete`, `RunDeletes`), `GetSubmitCount`, `IsFrameStarted`, `ClearFrames()`, `occlusionQueryPrecise` feature |
-| `VulkanShaderTranslator.h/.cpp` (modified) | Sampler bindings: fragment 100..115, vertex 116..119 |
+| `VulkanDevice.h/.cpp` | Deferred delete queue per frame (`DeferDelete`, `RunDeletes`), `GetSubmitCount`, `IsFrameStarted`, `ClearFrames()`, `occlusionQueryPrecise`, `shaderDemoteToHelperInvocation` (required by shaderc output) |
+| `VulkanShaderTranslator.h/.cpp` | Sampler bindings: fragment 100..115, vertex 116..119 |
 | `LowLevelGraphicsVulkan.h/.cpp` | `iLowLevelGraphics` implementation: init (SDL window + HWND surface, or `InitOffscreen`), state, pipelines keyed by a memcmp struct with everything else dynamic, push descriptors, ring buffer with overflow blocks, immediate mode, batches, fixed-function shader generator, copies, present with a vertical-flip blit, occlusion query pools |
 | `VulkanTexture.h/.cpp` | `iTexture`: format table with swizzles and conversions, uploads, blit mipmaps, sampler key, attachment views |
 | `VulkanGpuProgram.h/.cpp` | `cVulkanShader` (translate + compile) and `cVulkanProgram` (CPU uniform blocks, sampler-to-unit map, vertex recompile for missing varyings) |
 | `VulkanVertexBuffer.h/.cpp` | Subclass of `iVertexBufferOpenGL`. Static buffers live on the GPU; dynamic ones go through the ring. Quads and line loops are converted. |
 | `VulkanFrameBuffer.h/.cpp` | Framebuffer and depth-stencil buffer, per-framebuffer draw targets, GL attachment quirks |
 | `VulkanOcclusionQuery.h/.cpp` | Uses a slot in the per-frame pool. `FetchResults` flushes the frame first if the query has not been submitted yet. |
+| `HPL2/tests/Vulkan/VulkanRenderTest.cpp` | Offscreen render test: clear color, fixed-function triangle with ortho, culling/winding (both cull modes), texture sampling, render-to-texture + sample, occlusion query (visible/hidden), depth test, stencil test. All pass with 0 validation errors. |
+
+Build fixes made during this milestone:
+- `VulkanVertexBuffer.cpp`: `mVertexBufferType` -> `mType` in `CreateDataCopy`.
+- `VulkanDevice.cpp`: enable `features13.shaderDemoteToHelperInvocation`.
+
+## Backend switch (committed after the renderer milestone)
+
+- `main_settings.cfg` `[Graphics] Renderer = "OpenGL" | "Vulkan"` (default `OpenGL`).
+- `LuxBase.cpp` reads the setting and selects `eHplAPI_Vulkan` / `eHplAPI_OpenGL`.
+- `EngineTypes.h` adds `eHplAPI_Vulkan`; `Engine.cpp` passes it through to `cSDLEngineSetup`.
+- `SDLEngineSetup.h/.cpp`: constructor takes `eHplAPI aRendererAPI`, creates
+  `cLowLevelGraphicsVulkan` when `HPL2_VULKAN` and Vulkan is selected.
+- `amnesia/src/game/CMakeLists.txt`: Windows post-build copies `shaderc_shared.dll` next to
+  `Amnesia.exe` when `HPL2_VULKAN` is on.
+- The shader cache directory is `vulkan_shader_cache` (set in `LowLevelGraphicsVulkan::Init`).
+
+## Test status
+
+- `VulkanDeviceTest`: PASS, 0 validation errors.
+- `VulkanSwapChainTest`: PASS, 0 validation errors.
+- `VulkanRenderTest`: PASS, 0 validation errors.
+- `VulkanShaderTranslatorTest`: 114/127 compile. The 13 failures are preprocessor variants of
+  game shaders that reference undeclared local variables. The test enables defines one at a
+  time, so a variant that lacks a required base define (for example `deferred_light_frag.glsl`
+  with none of `Deferred_32bit` / `Deferred_64bit`, leaving `vPos` undeclared) is not valid
+  GLSL. Those are game shader variant issues, not translator failures; the variants the game
+  actually uses compile.
+
+## Depth note
+
+The translator converts GL clip depth with `gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5`.
+With the engine's ortho projection (`GetOrthoMatrix(0, w, h, 0, -1, 1)`), larger eye-space z
+values map to smaller Vulkan depth values, i.e. they are closer in a depth test. The render
+test order and a comment in `VulkanRenderTest.cpp` account for this.
 
 ## Key design decisions (keep these consistent)
 

@@ -39,6 +39,10 @@
 #include "impl/LowLevelSoundOpenAL.h"
 #include "impl/LowLevelPhysicsNewton.h"
 
+#ifdef HPL2_VULKAN
+	#include "impl/vulkan/LowLevelGraphicsVulkan.h"
+#endif
+
 #ifdef INCLUDE_HAPTIC 
 	#include "impl/LowLevelHapticHaptX.h"
 #endif
@@ -63,7 +67,7 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	cSDLEngineSetup::cSDLEngineSetup(tFlag alHplSetupFlags)
+	cSDLEngineSetup::cSDLEngineSetup(tFlag alHplSetupFlags, eHplAPI aRendererAPI)
 	{
 #if SDL_VERSION_ATLEAST(2,0,0)
 		SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
@@ -115,7 +119,18 @@ namespace hpl {
 		
 		//////////////////////////
 		// Graphics
-		mpLowLevelGraphics = hplNew( cLowLevelGraphicsSDL,() );
+#ifdef HPL2_VULKAN
+		if(aRendererAPI == eHplAPI_Vulkan)
+		{
+			mpLowLevelGraphics = hplNew( cLowLevelGraphicsVulkan,() );
+			Log("Using Vulkan renderer\n");
+		}
+		else
+#endif
+		{
+			mpLowLevelGraphics = hplNew( cLowLevelGraphicsSDL,() );
+			Log("Using OpenGL renderer\n");
+		}
 		
 		//////////////////////////
 		// Input

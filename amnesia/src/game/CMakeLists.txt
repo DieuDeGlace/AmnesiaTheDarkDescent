@@ -85,6 +85,20 @@ IF(WIN32)
 	set_target_properties(Amnesia AmnesiaDemo PROPERTIES WIN32_EXECUTABLE TRUE)
 ENDIF()
 
+IF(WIN32 AND HPL2_VULKAN)
+	# The Vulkan backend compiles shaders at runtime with shaderc, ship its DLL next to the game.
+	get_filename_component(_shaderc_lib_dir "${SHADERC_LIBRARY}" DIRECTORY)
+	get_filename_component(_vulkan_root_dir "${_shaderc_lib_dir}" DIRECTORY)
+	find_file(SHADERC_RUNTIME_DLL NAMES shaderc_shared.dll
+		HINTS "${_vulkan_root_dir}/Bin" "${_shaderc_lib_dir}")
+	if(SHADERC_RUNTIME_DLL)
+		add_custom_command(TARGET Amnesia POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SHADERC_RUNTIME_DLL}" $<TARGET_FILE_DIR:Amnesia>
+			COMMENT "Copying shaderc_shared.dll"
+		)
+	endif()
+ENDIF()
+
 IF(APPLE)
 	PostBuildMacBundle(Amnesia "${HPL2_FRAMEWORKS}" "${HPL2_LIBRARIES}")
 	PostBuildMacBundle(AmnesiaDemo "${HPL2_FRAMEWORKS}" "${HPL2_LIBRARIES}")
