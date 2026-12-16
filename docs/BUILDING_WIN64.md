@@ -132,6 +132,11 @@ Replace `(int)pointer` with `(intptr_t)pointer` throughout the codebase.
 ### 2. AngelScript bindings
 The x64 calling conventions for script function callbacks need updating. See `HPL2/core/sources/impl/SqScript.cpp`.
 
+AngelScript 2.37 requires an explicit parameter direction: a bare `string&` in a registered
+declaration (for example `AddFunc("void PreloadSound(string& asFile)", ...)`) is an in/out
+reference, so map scripts passing string literals fail to compile with `Not a valid reference`.
+Use `string &in` for read-only string parameters.
+
 ### 3. Serialization
 Check `sizeof(long)` assumptions in save file serialization. On Windows, `long` is 32-bit in both x86 and x64, so this may not be an issue.
 

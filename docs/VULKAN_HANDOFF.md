@@ -76,8 +76,11 @@ Build fixes made during this milestone:
   time, so a variant that lacks a required base define (for example `deferred_light_frag.glsl`
   with none of `Deferred_32bit` / `Deferred_64bit`, leaving `vPos` undeclared) is not valid GLSL.
 - In the running game: the first startup crash (during renderer setup, a NULL GLEW call through
-  `iVertexBufferOpenGL::CreateCopy`) is fixed; see `VULKAN_CRASH_HANDOFF.md`. The rest of gameplay
-  is still untested.
+  `iVertexBufferOpenGL::CreateCopy`) is fixed; see `VULKAN_CRASH_HANDOFF.md`. With Vulkan the game
+  reaches the main menu and starts loading a new game. Starting a new game then hit an AngelScript
+  2.37 error (`Not a valid reference` in map scripts) from bare `string&` parameters in
+  `LuxScriptHandler.cpp`; they are now `string &in` like all the other script functions. The rest of
+  gameplay is still untested.
 
 ## Key design decisions (keep these consistent)
 
