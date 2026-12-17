@@ -241,7 +241,16 @@ namespace hpl {
 	{
 		cCollideShapeNewton *pShapeNewton = static_cast<cCollideShapeNewton*>(mpShape);
 		
-		cVector3f vInertia;// = pShapeNewton->GetInertia(afMass);
+		//Mass 0 means a static body. No inertia calculation is needed (and
+		//NewtonConvexCollisionCalculateInertialMatrix does not work on tree/scene collisions).
+		if(afMass == 0.0f)
+		{
+			NewtonBodySetMassMatrix(mpNewtonBody, 0.0f, 0.0f, 0.0f, 0.0f);
+			mfMass = 0.0f;
+			return;
+		}
+
+		cVector3f vInertia;
 		cVector3f vOffset;
 
 		NewtonConvexCollisionCalculateInertialMatrix(pShapeNewton->GetNewtonCollision(),
@@ -452,6 +461,7 @@ namespace hpl {
 	void cPhysicsBodyNewton::OnTransformCallback(const NewtonBody* apBody, const dFloat* apMatrix, int alThreadIndex)
 	{
 		cPhysicsBodyNewton* pRigidBody = (cPhysicsBodyNewton*) NewtonBodyGetUserData(apBody);
+		if(pRigidBody == NULL) return;
 
 		pRigidBody->m_mtxLocalTransform.FromTranspose(apMatrix);
 
@@ -553,8 +563,8 @@ namespace hpl {
 
 	void cPhysicsBodyNewton::OnUpdateCallback(const NewtonBody* apBody, dFloat afTimestep, int alThreadIndex)
 	{
-		
 		cPhysicsBodyNewton* pRigidBody = (cPhysicsBodyNewton*) NewtonBodyGetUserData(apBody);
+		if(pRigidBody == NULL) return;
 
 		if(pRigidBody->IsActive()==false)
 		{

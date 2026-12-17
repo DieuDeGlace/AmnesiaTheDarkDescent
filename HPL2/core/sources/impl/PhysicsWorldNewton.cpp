@@ -56,6 +56,9 @@ namespace hpl {
 		if(mpNewtonWorld==NULL){
 			Warning("Couldn't create newton world!\n");
 		}
+
+		//Force single-threaded physics to avoid potential x64 threading issues in Newton 3.14
+		NewtonSetThreadsCount(mpNewtonWorld, 1);
 		
 		/////////////////////////////////
         //Set default values to properties

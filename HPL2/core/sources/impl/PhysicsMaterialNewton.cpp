@@ -241,6 +241,10 @@ namespace hpl {
 		cPhysicsBodyNewton* pContactBody1 = (cPhysicsBodyNewton*) NewtonBodyGetUserData(apBody1);
 		cPhysicsBodyNewton* pContactBody2 = (cPhysicsBodyNewton*) NewtonBodyGetUserData(apBody2);
 
+		//Safety check: bodies without user data can appear in Newton 3 when internal structures
+		//are queried before our body wrapper finishes initialization.
+		if(pContactBody1 == NULL || pContactBody2 == NULL) return 0;
+
 		if( (pContactBody1->GetCollideFlags() & pContactBody2->GetCollideFlags())==0 ) return 0;
 
 		if(pContactBody1->GetCollide()==false) return 0;
@@ -285,6 +289,10 @@ namespace hpl {
 
 		cPhysicsBodyNewton* pContactBody1 = (cPhysicsBodyNewton*) NewtonBodyGetUserData(pBody0);
 		cPhysicsBodyNewton* pContactBody2 = (cPhysicsBodyNewton*) NewtonBodyGetUserData(pBody1);
+
+		//Safety check: bodies without user data can appear in Newton 3 when internal structures
+		//are queried before our body wrapper finishes initialization.
+		if(pContactBody1 == NULL || pContactBody2 == NULL) return;
 
 		////////////////////////////////
 		//Set up variables
