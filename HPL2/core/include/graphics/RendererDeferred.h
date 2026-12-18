@@ -41,6 +41,7 @@ namespace hpl {
 	class iDepthStencilBuffer;
 	class iTexture;
 	class iLight;
+	class iLighting;
 	class cSubMeshEntity;
 	
 	//---------------------------------------------
@@ -225,6 +226,8 @@ namespace hpl {
 		
 		void RenderGbufferContent();
 		void RenderReflectionContent();
+
+		void AddLightsToLighting(iLighting *apLighting);
 
 		////////////////
 		//Draw helpers

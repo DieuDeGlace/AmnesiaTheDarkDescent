@@ -72,7 +72,8 @@ separate ray-traced value, which is where its sanity behaviour diverges. We do n
 - [x] **M1a** device capabilities + log (`VulkanDevice`)
 - [x] **M1b** compute shader compiler support + `cVulkanCompute` helper
 - [x] **M1c** `VulkanComputeTest` (dispatch + readback + validation, reports ray query support)
-- [ ] **M1d** per-frame light packet buffer and G-buffer hook from `cRendererDeferred`
+- [x] **M1d** per-frame light packet buffer (`cVulkanLighting`), world-light collection and
+      G-buffer/camera hook from `cRendererDeferred`; covered by `VulkanLightingTest`
 - [ ] **M2** static BVH builder + software traversal + ray-query path behind `GetRayQuerySupported()`
 - [ ] **M3** radiance cascade passes + a-trous + screen-space gather for indirect diffuse
 - [ ] **M4** optional ray-traced shadows, quality presets, auto-performance scaling

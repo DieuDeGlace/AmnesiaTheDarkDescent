@@ -29,6 +29,7 @@
 #include "impl/vulkan/VulkanSwapChain.h"
 #include "impl/vulkan/VulkanShaderTranslator.h"
 #include "impl/vulkan/VulkanShaderCompiler.h"
+#include "impl/vulkan/VulkanLighting.h"
 
 #include <map>
 #include <vector>
@@ -216,6 +217,8 @@ namespace hpl {
 		float GetGammaCorrection();
 
 		int GetMultisampling(){ return 0;}
+
+		iLighting* GetLighting(){ return &mLighting; }
 
 		cVector2f GetScreenSizeFloat();
 		const cVector2l& GetScreenSizeInt();
@@ -472,6 +475,7 @@ namespace hpl {
 		tVulkanSamplerMap m_mapSamplers;
 		cVulkanShaderCompiler mShaderCompiler;
 		cVulkanVaryingRegistry mVaryingRegistry;
+		cVulkanLighting mLighting;
 
 		//Ring buffer, one per frame in flight
 		VkBuffer mvRingBuffer[kVulkanMaxFramesInFlight];

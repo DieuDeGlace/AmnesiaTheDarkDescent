@@ -34,6 +34,7 @@
 #include "graphics/Material.h"
 #include "graphics/MaterialType.h"
 #include "graphics/FrameBuffer.h"
+#include "graphics/Lighting.h"
 #include "graphics/Mesh.h"
 #include "graphics/SubMesh.h"
 #include "graphics/ProgramComboManager.h"
@@ -57,6 +58,7 @@
 #include "scene/MeshEntity.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace hpl {
 
@@ -847,6 +849,14 @@ namespace hpl {
 		//Set up the frame buffers needed for G-buffer
 		SetupGBuffer();
 
+		//Lighting layer: collect a renderer-side copy of the world lights for the main view.
+		iLighting *pLighting = mpLowLevelGraphics->GetLighting();
+		if(pLighting && mpCurrentSettings->mbIsReflection==false)
+		{
+			pLighting->BeginFrame();
+			AddLightsToLighting(pLighting);
+		}
+
 		tRenderableFlag lVisibleFlags=0;
 		if(mpCurrentSettings->mbIsReflection)	lVisibleFlags |= eRenderableFlag_VisibleInReflection;
 		else									lVisibleFlags |= eRenderableFlag_VisibleInNonReflection;
@@ -908,7 +918,31 @@ namespace hpl {
 			RenderGbufferContent(); //Debug, used to see what gbuffers contain
 			return;
 		}*/
+
+		//Hand the G-buffer and camera to the lighting layer (main view only).
+		if(pLighting && mpCurrentSettings->mbIsReflection==false)
+		{
+			cLightingFrame lightingFrame;
+			for(int i=0; i<16; ++i)
+			{
+				lightingFrame.mvView[i] = mpCurrentFrustum->GetViewMatrix().v[i];
+				lightingFrame.mvProjection[i] = mpCurrentFrustum->GetProjectionMatrix().v[i];
+			}
+			lightingFrame.mfNearPlane = mpCurrentFrustum->GetNearPlane();
+			lightingFrame.mfFarPlane = mpCurrentFrustum->GetFarPlane();
+			lightingFrame.mlScreenWidth = mvRenderTargetSize.x;
+			lightingFrame.mlScreenHeight = mvRenderTargetSize.y;
+
+			const iTexture *pGBufferTextures[4] = {
+				GetBufferTexture(0), GetBufferTexture(1), GetBufferTexture(2), GetBufferTexture(3)
+			};
+			pLighting->SetGBuffer(lightingFrame, pGBufferTextures, mpGBuffer[0][eGBufferComponents_Full], mpAccumBuffer);
+		}
+
 		RenderLights();
+
+		if(pLighting && mpCurrentSettings->mbIsReflection==false)
+			pLighting->RenderFrame();
 		
 		//Debug:
 		//RenderSSAO();
@@ -1628,6 +1662,73 @@ namespace hpl {
 																						
 																						SortFunc_Box,
 																						SortFunc_Box};
+
+	//-----------------------------------------------------------------------
+
+	static void ConvertLightToLightingPacket(iLight *apLight, cLightingLight &aLight)
+	{
+		memset(&aLight, 0, sizeof(cLightingLight));
+
+		cVector3f vPos = apLight->GetWorldPosition();
+		aLight.mvPositionRadius[0] = vPos.x;
+		aLight.mvPositionRadius[1] = vPos.y;
+		aLight.mvPositionRadius[2] = vPos.z;
+		aLight.mvPositionRadius[3] = apLight->GetRadius();
+
+		const cColor &col = apLight->GetDiffuseColor();
+		aLight.mvDiffuse[0] = col.r;
+		aLight.mvDiffuse[1] = col.g;
+		aLight.mvDiffuse[2] = col.b;
+		aLight.mvDiffuse[3] = col.a;
+
+		aLight.mvParams[0] = apLight->GetSourceRadius();
+		aLight.mvParams[1] = (float)apLight->GetLightType();
+		aLight.mvParams[2] = apLight->GetCastShadows() ? 1.0f : 0.0f;
+		aLight.mvParams[3] = 0.0f;
+
+		cVector3f vDir(0,0,0);
+		aLight.mvDirectionHalfAngle[3] = -1.0f;
+
+		if(apLight->GetLightType() == eLightType_Spot)
+		{
+			cLightSpot *pLightSpot = static_cast<cLightSpot*>(apLight);
+			vDir = cMath::MatrixMul3x3(apLight->GetWorldMatrix(), cVector3f(0,0,1));
+			if(vDir.Length() > 0.0001f) vDir.Normalize();
+			aLight.mvDirectionHalfAngle[3] = pLightSpot->GetCosHalfFOV();
+		}
+		else if(apLight->GetLightType() == eLightType_Box)
+		{
+			cLightBox *pLightBox = static_cast<cLightBox*>(apLight);
+			cVector3f vSize = pLightBox->GetSize();
+			aLight.mvBoxExtents[0] = vSize.x;
+			aLight.mvBoxExtents[1] = vSize.y;
+			aLight.mvBoxExtents[2] = vSize.z;
+		}
+
+		aLight.mvDirectionHalfAngle[0] = vDir.x;
+		aLight.mvDirectionHalfAngle[1] = vDir.y;
+		aLight.mvDirectionHalfAngle[2] = vDir.z;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::AddLightsToLighting(iLighting *apLighting)
+	{
+		if(apLighting==NULL || mpCurrentWorld==NULL) return;
+
+		tLightList *pLights = mpCurrentWorld->GetLightList();
+		if(pLights==NULL) return;
+
+		for(tLightListIt it = pLights->begin(); it != pLights->end(); ++it)
+		{
+			iLight *pLight = *it;
+			if(pLight==NULL || pLight->IsVisible()==false) continue;
+
+			cLightingLight light;
+			ConvertLightToLightingPacket(pLight, light);
+			apLighting->AddLight(light);
+		}
+	}
 
 	//-----------------------------------------------------------------------
 

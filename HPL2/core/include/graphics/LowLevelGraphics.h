@@ -36,6 +36,7 @@ namespace hpl {
 	class iFrameBuffer;
 	class iDepthStencilBuffer;
 	class iMutex;
+	class iLighting;
 
 	//----------------------------------------
 		
@@ -79,6 +80,11 @@ namespace hpl {
         virtual bool GetWindowIsVisible()=0;
 
 		virtual int GetMultisampling()=0;
+
+		/**
+		 * Engine-owned lighting passes, NULL for backends without one.
+		 */
+		virtual iLighting* GetLighting(){ return NULL; }
 		
 		/**
 		 * Get Size of screen
