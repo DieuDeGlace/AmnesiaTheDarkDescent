@@ -1,0 +1,91 @@
+/*
+ * Copyright © 2009-2020 Frictional Games
+ *
+ * This file is part of Amnesia: The Dark Descent.
+ *
+ * Amnesia: The Dark Descent is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+
+ * Amnesia: The Dark Descent is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Amnesia: The Dark Descent.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef HPL_VULKAN_COMPUTE_H
+#define HPL_VULKAN_COMPUTE_H
+
+#include <vulkan/vulkan.h>
+
+#include "system/SystemTypes.h"
+
+#include <vector>
+
+namespace hpl {
+
+	//-----------------------------------------
+
+	class cVulkanDevice;
+	class cVulkanShaderCompiler;
+
+	//-----------------------------------------
+
+	/**
+	 * One descriptor in a compute pipeline's set 0.
+	 */
+	class cVulkanComputeBinding
+	{
+	public:
+		cVulkanComputeBinding(unsigned int alBinding=0, VkDescriptorType aType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+
+		unsigned int mlBinding;
+		VkDescriptorType mType;
+	};
+
+	//-----------------------------------------
+
+	/**
+	 * Engine-owned GLSL 450 compute pipeline on set 0. Descriptors are pushed with
+	 * VK_KHR_push_descriptor, the same way the graphics path binds its textures and uniforms.
+	 */
+	class cVulkanCompute
+	{
+	public:
+		cVulkanCompute();
+		~cVulkanCompute();
+
+		bool Create(	cVulkanDevice *apDevice, cVulkanShaderCompiler *apCompiler,
+						const tString& asSource, const tString& asName,
+						const cVulkanComputeBinding *apBindings, int alBindingCount,
+						unsigned int alPushConstantSize=0);
+		void Destroy();
+
+		bool IsCreated(){ return mbCreated; }
+
+		/**
+		 * Binds the pipeline and descriptors, pushes the constants and dispatches.
+		 * apBuffers must have one entry for each binding, in the same order.
+		 */
+		bool DispatchBuffers(	VkCommandBuffer aCmd, const VkDescriptorBufferInfo *apBuffers, int alBufferCount,
+								const void *apPushConstants, unsigned int alPushSize,
+								unsigned int alGroupX, unsigned int alGroupY=1, unsigned int alGroupZ=1);
+
+	private:
+		cVulkanDevice *mpDevice;
+		VkDescriptorSetLayout mDescriptorSetLayout;
+		VkPipelineLayout mPipelineLayout;
+		VkPipeline mPipeline;
+		unsigned int mlPushConstantSize;
+		std::vector<cVulkanComputeBinding> mvBindings;
+		bool mbCreated;
+	};
+
+	//-----------------------------------------
+
+};
+#endif // HPL_VULKAN_COMPUTE_H

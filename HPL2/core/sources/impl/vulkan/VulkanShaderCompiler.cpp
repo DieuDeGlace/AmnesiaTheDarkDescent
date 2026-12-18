@@ -90,13 +90,33 @@ namespace hpl {
 	bool cVulkanShaderCompiler::Compile(const tString& asSource, eGpuShaderType aType, const tString& asName,
 										tSpirvVec& avSpirv, tString *apError)
 	{
+		if(aType == eGpuShaderType_Vertex)
+			return CompileShader(asSource, shaderc_vertex_shader, "v" kVulkanShaderCacheVersion, asName, avSpirv, apError);
+		return CompileShader(asSource, shaderc_fragment_shader, "f" kVulkanShaderCacheVersion, asName, avSpirv, apError);
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanShaderCompiler::CompileCompute(const tString& asSource, const tString& asName,
+												tSpirvVec& avSpirv, tString *apError)
+	{
+		return CompileShader(asSource, shaderc_compute_shader, "c" kVulkanShaderCacheVersion, asName, avSpirv, apError);
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanShaderCompiler::CompileShader(const tString& asSource, int alKind, const tString& asCacheTag,
+											const tString& asName, tSpirvVec& avSpirv, tString *apError)
+	{
+		shaderc_shader_kind kind = (shaderc_shader_kind)alKind;
+
 		////////////////////////////
 		// Cache
 		tWString sCacheFile;
 		if(msCacheDir != _W(""))
 		{
 			unsigned long long lHash = HashString(asSource, 14695981039346656037ULL);
-			lHash = HashString(aType == eGpuShaderType_Vertex ? "v" kVulkanShaderCacheVersion : "f" kVulkanShaderCacheVersion, lHash);
+			lHash = HashString(asCacheTag, lHash);
 
 			char sHash[32];
 			sprintf(sHash, "%016llx.spv", lHash);
@@ -130,7 +150,6 @@ namespace hpl {
 		shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
 		shaderc_compile_options_set_optimization_level(options, shaderc_optimization_level_performance);
 
-		shaderc_shader_kind kind = aType == eGpuShaderType_Vertex ? shaderc_vertex_shader : shaderc_fragment_shader;
 		shaderc_compilation_result_t result = shaderc_compile_into_spv(	(shaderc_compiler_t)mpCompiler,
 																		asSource.c_str(), asSource.size(), kind,
 																		asName.c_str(), "main", options);

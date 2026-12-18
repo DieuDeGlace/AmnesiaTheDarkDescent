@@ -52,6 +52,12 @@ namespace hpl {
 					 tSpirvVec& avSpirv, tString *apError);
 
 		/**
+		 * Compiles a GLSL 450 compute shader (engine-owned, not translated from GLSL 1.20).
+		 */
+		bool CompileCompute(const tString& asSource, const tString& asName,
+							tSpirvVec& avSpirv, tString *apError);
+
+		/**
 		 * Changes the descriptor binding of variables compiled with binding alFrom to alTo.
 		 */
 		static void PatchBinding(tSpirvVec& avSpirv, unsigned int alFrom, unsigned int alTo);
@@ -60,6 +66,9 @@ namespace hpl {
 		int GetCacheHitCount(){ return mlCacheHitCount;}
 
 	private:
+		bool CompileShader(const tString& asSource, int alKind, const tString& asCacheTag,
+							const tString& asName, tSpirvVec& avSpirv, tString *apError);
+
 		void *mpCompiler;
 		tWString msCacheDir;
 		int mlCompileCount;

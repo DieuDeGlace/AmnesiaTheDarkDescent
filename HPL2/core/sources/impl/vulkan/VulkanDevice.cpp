@@ -53,6 +53,8 @@ namespace hpl {
 		mlValidationErrors = 0;
 		mbAnisotropy = false;
 		mbOcclusionQueryPrecise = false;
+		mbRayQuery = false;
+		mbBufferDeviceAddress = false;
 		mpCmdPushDescriptorSet = NULL;
 	}
 
@@ -179,6 +181,9 @@ namespace hpl {
 		Log(" Vulkan device: %s (API %d.%d.%d)\n", mProperties.deviceName,
 			VK_API_VERSION_MAJOR(mProperties.apiVersion), VK_API_VERSION_MINOR(mProperties.apiVersion),
 			VK_API_VERSION_PATCH(mProperties.apiVersion));
+		Log("  Vulkan ray query: %s, buffer device address: %s\n",
+			mbRayQuery ? "enabled" : "not available",
+			mbBufferDeviceAddress ? "enabled" : "not available");
 
 		return true;
 	}
@@ -599,9 +604,59 @@ namespace hpl {
 
 		////////////////////////////
 		// Features
+		VkPhysicalDeviceFeatures supported;
+		vkGetPhysicalDeviceFeatures(mPhysicalDevice, &supported);
+		mbAnisotropy = supported.samplerAnisotropy==VK_TRUE;
+
+		////////////////////////////
+		// Optional hardware ray tracing, used by the lighting when the GPU supports it
+		unsigned int lExtCount = 0;
+		vkEnumerateDeviceExtensionProperties(mPhysicalDevice, NULL, &lExtCount, NULL);
+		std::vector<VkExtensionProperties> vAvailExts(lExtCount);
+		vkEnumerateDeviceExtensionProperties(mPhysicalDevice, NULL, &lExtCount, vAvailExts.data());
+
+		bool bHasAccelExt = false, bHasRayQueryExt = false, bHasDeferredExt = false;
+		for(size_t i=0; i<vAvailExts.size(); ++i)
+		{
+			if(strcmp(vAvailExts[i].extensionName, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME)==0) bHasAccelExt = true;
+			if(strcmp(vAvailExts[i].extensionName, VK_KHR_RAY_QUERY_EXTENSION_NAME)==0) bHasRayQueryExt = true;
+			if(strcmp(vAvailExts[i].extensionName, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)==0) bHasDeferredExt = true;
+		}
+
+		VkPhysicalDeviceVulkan12Features query12 = {};
+		query12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+		VkPhysicalDeviceAccelerationStructureFeaturesKHR queryAS = {};
+		queryAS.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+		VkPhysicalDeviceRayQueryFeaturesKHR queryRQ = {};
+		queryRQ.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+		query12.pNext = &queryAS;
+		queryAS.pNext = &queryRQ;
+		VkPhysicalDeviceFeatures2 queryFeatures = {};
+		queryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+		queryFeatures.pNext = &query12;
+		vkGetPhysicalDeviceFeatures2(mPhysicalDevice, &queryFeatures);
+
+		mbBufferDeviceAddress = query12.bufferDeviceAddress==VK_TRUE;
+		mbRayQuery = bHasAccelExt && bHasRayQueryExt && bHasDeferredExt &&
+					mbBufferDeviceAddress && queryAS.accelerationStructure==VK_TRUE &&
+					queryRQ.rayQuery==VK_TRUE && supported.shaderInt64==VK_TRUE;
+
+		VkPhysicalDeviceAccelerationStructureFeaturesKHR accelFeatures = {};
+		accelFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+		accelFeatures.accelerationStructure = VK_TRUE;
+		VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures = {};
+		rayQueryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+		rayQueryFeatures.rayQuery = VK_TRUE;
+
 		VkPhysicalDeviceVulkan12Features features12 = {};
 		features12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
 		features12.hostQueryReset = VK_TRUE;	//Occlusion queries are reset by the CPU
+		features12.bufferDeviceAddress = mbBufferDeviceAddress ? VK_TRUE : VK_FALSE;
+		if(mbRayQuery)
+		{
+			features12.pNext = &accelFeatures;
+			accelFeatures.pNext = &rayQueryFeatures;
+		}
 
 		VkPhysicalDeviceVulkan13Features features13 = {};
 		features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
@@ -609,10 +664,6 @@ namespace hpl {
 		features13.dynamicRendering = VK_TRUE;
 		features13.synchronization2 = VK_TRUE;
 		features13.shaderDemoteToHelperInvocation = VK_TRUE;	//What discard is compiled to
-
-		VkPhysicalDeviceFeatures supported;
-		vkGetPhysicalDeviceFeatures(mPhysicalDevice, &supported);
-		mbAnisotropy = supported.samplerAnisotropy==VK_TRUE;
 
 		VkPhysicalDeviceFeatures2 features = {};
 		features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -623,6 +674,7 @@ namespace hpl {
 		features.features.fillModeNonSolid = supported.fillModeNonSolid;
 		features.features.depthBiasClamp = supported.depthBiasClamp;
 		features.features.occlusionQueryPrecise = supported.occlusionQueryPrecise;
+		features.features.shaderInt64 = mbRayQuery ? VK_TRUE : VK_FALSE;
 		mbOcclusionQueryPrecise = supported.occlusionQueryPrecise==VK_TRUE;
 
 		////////////////////////////
@@ -630,6 +682,12 @@ namespace hpl {
 		std::vector<const char*> vExtensions;
 		vExtensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
 		if(abPresent) vExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+		if(mbRayQuery)
+		{
+			vExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+			vExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+			vExtensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+		}
 
 		VkDeviceCreateInfo createInfo = {};
 		createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

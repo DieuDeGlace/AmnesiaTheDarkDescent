@@ -68,6 +68,9 @@ Build fixes made during this milestone:
 - `VulkanSwapChainTest`: PASS, 0 validation errors.
 - `VulkanRenderTest`: PASS, 0 validation errors. It now also covers `CreateCopy` on a vertex buffer
   (hardware and software), the cause of the first in-game startup crash (`VULKAN_CRASH_HANDOFF.md`).
+- `VulkanComputeTest`: PASS, 0 validation errors. Covers `cVulkanCompute` (GLSL 450 compute shader via
+  shaderc, push descriptors, push constants, dispatch, storage-buffer readback) and prints whether
+  the device has hardware ray query.
 - `VulkanShaderTranslatorTest`: 114/127 compile (it still exits with 0, read the count). The 13 are preprocessor
   variants of game shaders that reference undeclared local variables. The test enables defines one at a
   time, so a variant that lacks a required base define (for example `deferred_light_frag.glsl`
@@ -97,7 +100,11 @@ Build fixes made during this milestone:
    - Set the environment variable `HPL_VULKAN_VALIDATION=1` to get validation messages in the log.
 2. Compare with OpenGL: main menu, then each map.
 
-Later goals, not started: point-light shadows, a hybrid ray-traced lighting option, a Remastered shader patch.
+Lighting: see `docs/LIGHTING_PLAN.md`. M1 groundwork is in: `cVulkanDevice` detects and enables
+hardware ray query when available (`GetRayQuerySupported()`), `cVulkanCompute` gives engine-owned
+GLSL 450 compute pipelines, and `VulkanComputeTest` covers it. Next is the light buffer + G-buffer
+hook, then the software/hardware BVH and radiance cascades. Gameplay lighting and the sanity system
+must stay untouched (see the lighting plan).
 
 ## Known gaps and risks
 

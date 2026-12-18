@@ -129,6 +129,8 @@ namespace hpl {
 
 		bool GetAnisotropySupported(){ return mbAnisotropy;}
 		bool GetOcclusionQueryPreciseSupported(){ return mbOcclusionQueryPrecise;}
+		bool GetRayQuerySupported(){ return mbRayQuery;}
+		bool GetBufferDeviceAddressSupported(){ return mbBufferDeviceAddress;}
 		PFN_vkCmdPushDescriptorSetKHR GetCmdPushDescriptorSet(){ return mpCmdPushDescriptorSet;}
 
 		/**
@@ -211,6 +213,8 @@ namespace hpl {
 
 		bool mbAnisotropy;
 		bool mbOcclusionQueryPrecise;
+		bool mbRayQuery;			//Hardware ray tracing (VK_KHR_acceleration_structure + VK_KHR_ray_query)
+		bool mbBufferDeviceAddress;
 		PFN_vkCmdPushDescriptorSetKHR mpCmdPushDescriptorSet;
 	};
 

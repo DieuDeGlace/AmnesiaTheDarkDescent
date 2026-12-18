@@ -1,0 +1,86 @@
+# Lighting plan: world-space GI with software / hardware ray tracing
+
+Reference: OSS-Cosmic/AmnesiaTheDarkDescent ("Amnesia Redux") — studied locally, not vendored.
+
+## Goal
+
+Keep the existing deferred raster renderer and raster shadow maps as the lighting baseline, and
+add an engine-owned world-space indirect lighting layer on top:
+
+- **Radiance cascades / probe grid** for world-space indirect diffuse, with temporal reuse and an
+  a-trous spatial filter (the "Standard" backend approach in the reference).
+- **Software ray traversal** (compute shader BVH over scene triangles) on every Vulkan 1.3 GPU,
+  including the minimum targets (NVIDIA Kepler, AMD GCN, Intel Skylake).
+- **Hardware ray query** (`VK_KHR_acceleration_structure` + `VK_KHR_ray_query`) when the device
+  supports it (the test machine's Radeon PRO W6600 does). Same cascade shaders, different
+  visibility backend selected at runtime.
+- Raster shadow maps remain the direct-shadow source for the existing light passes; ray-traced
+  visibility is an optional upgrade for GI rays and contact/sun shadows.
+
+RSM is deliberately **out of scope**: one shadow raster + gather per light scales badly with
+Amnesia's many shadow-casting point/spot lamps, is noisy, and leaks at corners. Radiance cascades
+scale with probe count rather than light count and support both visibility backends.
+
+## Hard rule: sanity and gameplay lighting stay intact
+
+The Redux fork replaced gameplay light queries with a GPU probe and changed light "reach" to a
+separate ray-traced value, which is where its sanity behaviour diverges. We do not do that:
+
+- Do **not** change gameplay light semantics: `iLight` fields (diffuse color, radius, cone, falloff,
+  shadow flags), `cLuxMapHelper::GetLightLevelAtPos`, `cLuxPlayerLightLevel`, `cLuxPlayerInDarkness`,
+  `cLuxProp_Photocell`, or script light functions.
+- Sanity continues to read the original CPU light queries, unchanged.
+- The renderer copies light data into its own per-frame GPU buffer. GI/GI brightness, tone mapping or
+  probe results never write back into `iLight` objects or gameplay state.
+- If a GPU light probe is ever added, it is opt-in, validated against the legacy reading, and keeps
+  the legacy result as fallback. Not part of M1–M4.
+
+## Components
+
+1. **Device capabilities (`VulkanDevice`)**
+   - Detect and enable `VK_KHR_acceleration_structure`, `VK_KHR_ray_query`,
+     `VK_KHR_deferred_host_operations`, buffer device address and `shaderInt64` when available.
+   - Expose `GetRayQuerySupported()` and `GetBufferDeviceAddressSupported()`; log the result.
+   - Device creation must still succeed without them (software path only).
+
+2. **Compute pipeline (`cVulkanCompute`)**
+   - Engine-owned GLSL 450 compute shaders compiled by shaderc (`CompileCompute`).
+   - Push descriptors (same `VK_KHR_push_descriptor` path as graphics), push constants, dispatch.
+   - Built-in `bool DispatchBuffers(...)` for storage/uniform buffers; image bindings can be added
+     when the first cascade pass needs them.
+
+3. **Scene data for lighting**
+   - Per-frame light packet buffer (point/spot/box/directional: position, direction, color, radius,
+     cone, shadow index, type). Built from the scene lights; gameplay fields are read only.
+   - Static per-map triangle BVH built from render meshes (shared by both visibility backends).
+   - Hardware: BLAS per static mesh + per-frame TLAS (rigid dynamic instances as TLAS instances).
+   - Software: flattened BVH + packed triangle/vertex SSBOs traversed in compute.
+   - G-buffer hook in `cRendererDeferred`: normal, linear depth, albedo, roughness/specular,
+     camera matrices, existing shadow maps. Frictional's shader files are never modified or
+     committed; new passes are our own shaders in the engine source tree.
+
+4. **Radiance cascades**
+   - Sparse world-space probe registration (depth subsampling), light culling / light grid,
+     ray generation, temporal merge, a-trous filter, screen-space gather.
+   - Presets: Low 4 cascades / stride 8 / 8 rays / small base table; Medium 5 / 4 / 8;
+     High 6 / 2 / 16 / large base table.
+   - Fixed per-frame ray budget, amortized tracing, history reset only on map change or camera cut.
+   - Automatic quality downgrade from frame time; hardware RT path gets the higher presets.
+
+## Milestones
+
+- [x] **M1a** device capabilities + log (`VulkanDevice`)
+- [x] **M1b** compute shader compiler support + `cVulkanCompute` helper
+- [x] **M1c** `VulkanComputeTest` (dispatch + readback + validation, reports ray query support)
+- [ ] **M1d** per-frame light packet buffer and G-buffer hook from `cRendererDeferred`
+- [ ] **M2** static BVH builder + software traversal + ray-query path behind `GetRayQuerySupported()`
+- [ ] **M3** radiance cascade passes + a-trous + screen-space gather for indirect diffuse
+- [ ] **M4** optional ray-traced shadows, quality presets, auto-performance scaling
+
+## Tests
+
+- `VulkanComputeTest` runs offscreen with validation and checks a compute shader writes the
+  expected storage-buffer values. It also prints whether hardware ray query is available.
+- Existing Vulkan tests (`VulkanDeviceTest`, `VulkanSwapChainTest`, `VulkanRenderTest`,
+  `VulkanShaderTranslatorTest`) must keep passing with the ray-query feature/extension chain
+  enabled.
