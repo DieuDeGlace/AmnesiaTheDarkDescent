@@ -56,9 +56,6 @@ namespace hpl {
 		if(mpNewtonWorld==NULL){
 			Warning("Couldn't create newton world!\n");
 		}
-
-		//Force single-threaded physics to avoid potential x64 threading issues in Newton 3.14
-		NewtonSetThreadsCount(mpNewtonWorld, 1);
 		
 		/////////////////////////////////
         //Set default values to properties
@@ -79,6 +76,9 @@ namespace hpl {
 		mpTempDepths = hplNewArray( float,500);
 		mpTempNormals = hplNewArray( float,500 * 3);
 		mpTempPoints = hplNewArray( float,500 * 3);
+		//Newton 3.14 writes face attributes unconditionally, so these cannot be NULL.
+		mpTempAttributeA = hplNewArray( dLong,500);
+		mpTempAttributeB = hplNewArray( dLong,500);
 	}
 
 	//-----------------------------------------------------------------------
@@ -91,6 +91,8 @@ namespace hpl {
 		hplDeleteArray(mpTempDepths);
 		hplDeleteArray(mpTempNormals);
 		hplDeleteArray(mpTempPoints);
+		hplDeleteArray(mpTempAttributeA);
+		hplDeleteArray(mpTempAttributeB);
 	}
 
 	//-----------------------------------------------------------------------
@@ -601,7 +603,7 @@ namespace hpl {
 					int lNum = NewtonCollisionCollide(mpNewtonWorld, alMaxPoints,
 												pSubShapeA->GetNewtonCollision(), &(mtxTransposeA.m[0][0]),
 												pSubShapeB->GetNewtonCollision(), &(mtxTransposeB.m[0][0]),
-												mpTempPoints, mpTempNormals, mpTempDepths, NULL, NULL, 0);
+												mpTempPoints, mpTempNormals, mpTempDepths, mpTempAttributeA, mpTempAttributeB, 0);
 					if(lNum<1) continue;
 					if(lNum > alMaxPoints )lNum = alMaxPoints;
 
@@ -651,7 +653,7 @@ namespace hpl {
 			int lNum = NewtonCollisionCollide(mpNewtonWorld, alMaxPoints,
 										pNewtonShapeA->GetNewtonCollision(), &(mtxTransposeA.m[0][0]),
 										pNewtonShapeB->GetNewtonCollision(), &(mtxTransposeB.m[0][0]),
-										mpTempPoints, mpTempNormals, mpTempDepths, NULL, NULL, 0);
+										mpTempPoints, mpTempNormals, mpTempDepths, mpTempAttributeA, mpTempAttributeB, 0);
 			
 			if(lNum<1) return false;
 			if(lNum > alMaxPoints )lNum = alMaxPoints;

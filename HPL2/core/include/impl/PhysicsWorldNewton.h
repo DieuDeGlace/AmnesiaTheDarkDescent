@@ -111,6 +111,8 @@ namespace hpl {
 		float* mpTempPoints;
 		float* mpTempNormals;
 		float* mpTempDepths;
+		dLong* mpTempAttributeA;
+		dLong* mpTempAttributeB;
 
 		cVector3f mvWorldSizeMin;
 		cVector3f mvWorldSizeMax;
