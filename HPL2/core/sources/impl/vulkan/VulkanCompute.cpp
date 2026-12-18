@@ -207,10 +207,6 @@ namespace hpl {
 	{
 		if(mbCreated==false || mpDevice==NULL) return false;
 		if(alBufferCount != (int)mvBindings.size()) return false;
-		if(mlPushConstantSize > 0 && alPushSize > mlPushConstantSize) return false;
-
-		PFN_vkCmdPushDescriptorSetKHR pPushDescriptorSet = mpDevice->GetCmdPushDescriptorSet();
-		if(pPushDescriptorSet==NULL) return false;
 
 		std::vector<VkWriteDescriptorSet> vWrites(mvBindings.size());
 		for(size_t i=0; i<mvBindings.size(); ++i)
@@ -223,11 +219,27 @@ namespace hpl {
 			write.pBufferInfo = &apBuffers[i];
 		}
 
+		return Dispatch(aCmd, vWrites.empty() ? NULL : vWrites.data(), (int)vWrites.size(),
+						apPushConstants, alPushSize, alGroupX, alGroupY, alGroupZ);
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanCompute::Dispatch(	VkCommandBuffer aCmd, const VkWriteDescriptorSet *apWrites, int alWriteCount,
+									const void *apPushConstants, unsigned int alPushSize,
+									unsigned int alGroupX, unsigned int alGroupY, unsigned int alGroupZ)
+	{
+		if(mbCreated==false || mpDevice==NULL) return false;
+		if(mlPushConstantSize > 0 && alPushSize > mlPushConstantSize) return false;
+
+		PFN_vkCmdPushDescriptorSetKHR pPushDescriptorSet = mpDevice->GetCmdPushDescriptorSet();
+		if(pPushDescriptorSet==NULL) return false;
+
 		vkCmdBindPipeline(aCmd, VK_PIPELINE_BIND_POINT_COMPUTE, mPipeline);
-		if(vWrites.empty()==false)
+		if(alWriteCount > 0)
 		{
 			pPushDescriptorSet(aCmd, VK_PIPELINE_BIND_POINT_COMPUTE, mPipelineLayout, 0,
-								(unsigned int)vWrites.size(), vWrites.data());
+								(unsigned int)alWriteCount, apWrites);
 		}
 		if(mlPushConstantSize > 0 && alPushSize > 0)
 		{

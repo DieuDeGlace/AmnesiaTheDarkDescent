@@ -75,6 +75,14 @@ namespace hpl {
 								const void *apPushConstants, unsigned int alPushSize,
 								unsigned int alGroupX, unsigned int alGroupY=1, unsigned int alGroupZ=1);
 
+		/**
+		 * Same as DispatchBuffers, with caller-built descriptor writes (image, acceleration structure...).
+		 * The writes are pushed with VK_KHR_push_descriptor, dstSet is not used.
+		 */
+		bool Dispatch(	VkCommandBuffer aCmd, const VkWriteDescriptorSet *apWrites, int alWriteCount,
+						const void *apPushConstants, unsigned int alPushSize,
+						unsigned int alGroupX, unsigned int alGroupY=1, unsigned int alGroupZ=1);
+
 	private:
 		cVulkanDevice *mpDevice;
 		VkDescriptorSetLayout mDescriptorSetLayout;

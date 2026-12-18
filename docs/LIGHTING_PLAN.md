@@ -74,7 +74,11 @@ separate ray-traced value, which is where its sanity behaviour diverges. We do n
 - [x] **M1c** `VulkanComputeTest` (dispatch + readback + validation, reports ray query support)
 - [x] **M1d** per-frame light packet buffer (`cVulkanLighting`), world-light collection and
       G-buffer/camera hook from `cRendererDeferred`; covered by `VulkanLightingTest`
-- [ ] **M2** static BVH builder + software traversal + ray-query path behind `GetRayQuerySupported()`
+- [x] **M2a** static BVH builder (`cVulkanBvh`), CPU reference trace, software traversal compute
+      shader and hardware ray-query path (`cVulkanAccelStructure`) behind `GetRayQuerySupported()`;
+      covered by `VulkanRayTraceTest`
+- [ ] **M2b** collect static scene render meshes from the world into the BVH and upload the nodes,
+      triangles and acceleration structure from `cVulkanLighting`
 - [ ] **M3** radiance cascade passes + a-trous + screen-space gather for indirect diffuse
 - [ ] **M4** optional ray-traced shadows, quality presets, auto-performance scaling
 
@@ -82,6 +86,9 @@ separate ray-traced value, which is where its sanity behaviour diverges. We do n
 
 - `VulkanComputeTest` runs offscreen with validation and checks a compute shader writes the
   expected storage-buffer values. It also prints whether hardware ray query is available.
+- `VulkanRayTraceTest` builds a test scene BVH, checks a CPU reference trace, then runs the
+  software traversal compute shader and (when supported) a hardware ray query compute shader on
+  the same rays and compares both against the CPU reference.
 - Existing Vulkan tests (`VulkanDeviceTest`, `VulkanSwapChainTest`, `VulkanRenderTest`,
   `VulkanShaderTranslatorTest`) must keep passing with the ray-query feature/extension chain
   enabled.

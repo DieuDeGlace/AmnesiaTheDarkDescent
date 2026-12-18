@@ -170,6 +170,7 @@ namespace hpl {
 		allocatorInfo.instance = mInstance;
 		allocatorInfo.physicalDevice = mPhysicalDevice;
 		allocatorInfo.device = mDevice;
+		if(mbBufferDeviceAddress) allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
 		if(vmaCreateAllocator(&allocatorInfo, &mAllocator) != VK_SUCCESS)
 		{
 			Error("Could not create Vulkan memory allocator\n");
@@ -324,6 +325,42 @@ namespace hpl {
 		*apAllocation = allocation;
 		*apData = mappedInfo.pMappedData;
 		return true;
+	}
+
+	bool cVulkanDevice::CreateDeviceBuffer(VkDeviceSize alSize, VkBufferUsageFlags aUsage, VkBuffer *apBuffer, void **apAllocation)
+	{
+		VkBufferCreateInfo bufferInfo = {};
+		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bufferInfo.size = alSize;
+		bufferInfo.usage = aUsage;
+
+		VmaAllocationCreateInfo allocInfo = {};
+		allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+
+		VmaAllocation allocation = NULL;
+		VkResult result = vmaCreateBuffer(mAllocator, &bufferInfo, &allocInfo, apBuffer, &allocation, NULL);
+		if(result != VK_SUCCESS)
+		{
+			Error("Could not create device-local Vulkan buffer of %d bytes (error %d)\n", (int)alSize, result);
+			*apBuffer = VK_NULL_HANDLE;
+			*apAllocation = NULL;
+			return false;
+		}
+
+		*apAllocation = allocation;
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	VkDeviceAddress cVulkanDevice::GetBufferAddress(VkBuffer aBuffer)
+	{
+		if(aBuffer==VK_NULL_HANDLE || mbBufferDeviceAddress==false) return 0;
+
+		VkBufferDeviceAddressInfo addressInfo = {};
+		addressInfo.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+		addressInfo.buffer = aBuffer;
+		return vkGetBufferDeviceAddress(mDevice, &addressInfo);
 	}
 
 	void cVulkanDevice::DestroyBuffer(VkBuffer aBuffer, void *apAllocation)

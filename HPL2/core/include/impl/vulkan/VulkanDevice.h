@@ -154,6 +154,16 @@ namespace hpl {
 		 */
 		bool CreateMappedBuffer(VkDeviceSize alSize, VkBufferUsageFlags aUsage, bool abReadBack,
 								VkBuffer *apBuffer, void **apAllocation, void **apData);
+
+		/**
+		 * Creates a device-local buffer the CPU never maps (acceleration structures, scratch space).
+		 */
+		bool CreateDeviceBuffer(VkDeviceSize alSize, VkBufferUsageFlags aUsage, VkBuffer *apBuffer, void **apAllocation);
+
+		/**
+		 * Device address of a buffer created with VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, 0 if unavailable.
+		 */
+		VkDeviceAddress GetBufferAddress(VkBuffer aBuffer);
 		/**
 		 * Destroys a buffer right away, the GPU must be done with it.
 		 */

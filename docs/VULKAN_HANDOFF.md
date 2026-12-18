@@ -73,6 +73,9 @@ Build fixes made during this milestone:
   the device has hardware ray query.
 - `VulkanLightingTest`: PASS, 0 validation errors. Covers `cVulkanLighting`: per-frame light packet
   buffer, capacity clamp, frame view/projection data and G-buffer hook storage.
+- `VulkanRayTraceTest`: PASS, 0 validation errors. Covers `cVulkanBvh` (builder + CPU reference),
+  the software traversal compute shader and the hardware ray-query path (`cVulkanAccelStructure`)
+  on the same scene and rays.
 - `VulkanShaderTranslatorTest`: 114/127 compile (it still exits with 0, read the count). The 13 are preprocessor
   variants of game shaders that reference undeclared local variables. The test enables defines one at a
   time, so a variant that lacks a required base define (for example `deferred_light_frag.glsl`
@@ -105,9 +108,11 @@ Build fixes made during this milestone:
 Lighting: see `docs/LIGHTING_PLAN.md`. M1 is in: `cVulkanDevice` detects and enables hardware ray
 query when available (`GetRayQuerySupported()`), `cVulkanCompute` gives engine-owned GLSL 450
 compute pipelines, and `cVulkanLighting` collects per-frame light packets plus the G-buffer/camera
-hook from `cRendererDeferred` (`iLowLevelGraphics::GetLighting`; NULL on OpenGL). Next is M2: static
-BVH builder, software traversal compute path and the ray-query TLAS path. Gameplay lighting and the
-sanity system must stay untouched (see the lighting plan).
+hook from `cRendererDeferred` (`iLowLevelGraphics::GetLighting`; NULL on OpenGL). M2a is in: static
+BVH builder, software traversal compute shader and hardware ray-query acceleration structures, all
+tested against a CPU reference. Next is M2b: collect scene render meshes into the BVH from
+`cVulkanLighting`. Gameplay lighting and the sanity system must stay untouched (see the lighting
+plan).
 
 ## Known gaps and risks
 
