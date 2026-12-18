@@ -319,26 +319,19 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	//Newton 3 turns the impulse into a force spread over the next step (impulse / timestep),
-	//so the timestep must be the one the world is simulated with. Never pass 0 here!
+	//Newton 2 applied the delta velocity immediately. Newton 3 defers it to the next
+	//update through the force accumulator, using the mass at that time. Since the game
+	//restores the grabbed body's mass right after calling this, applying the velocity
+	//here keeps the throw speed independent of later mass changes.
 
 	void cPhysicsBodyNewton::AddImpulse(const cVector3f &avImpulse)
 	{
-		float fTimeStep = mpWorld->GetMaxTimeStep();
+		cVector3f vVel;
+		NewtonBodyGetVelocity(mpNewtonBody, vVel.v);
+		vVel += avImpulse;
 
-		cVector3f vMassCentre = GetMassCentre();
-		if(vMassCentre != cVector3f(0,0,0))
-		{
-			cVector3f vCentreOffset = cMath::MatrixMul( GetWorldMatrix().GetRotation(),
-														vMassCentre);
-
-			cVector3f vWorldPosition = GetWorldPosition() + vCentreOffset;
-			NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, vWorldPosition.v, fTimeStep);
-		}
-		else
-		{
-			NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, GetWorldPosition().v, fTimeStep);
-		}
+		Enable();
+		NewtonBodySetVelocity(mpNewtonBody, vVel.v);
 	}
 	void cPhysicsBodyNewton::AddImpulseAtPosition(const cVector3f &avImpulse, const cVector3f &avPos)
 	{
