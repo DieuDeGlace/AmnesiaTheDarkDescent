@@ -30,9 +30,10 @@ namespace hpl {
 	//-----------------------------------------
 
 	/**
-	 * Hardware acceleration structures for the ray-query path: one bottom level structure
-	 * from a triangle list and a top level structure with a single instance. Only created
-	 * when cVulkanDevice::GetRayQuerySupported() is true.
+	 * Hardware acceleration structures for the ray-query path: a static bottom level structure
+	 * (built once per world), an optional dynamic bottom level structure (rebuilt when dynamic
+	 * geometry changes) and a top level structure with one or two instances. Instance custom
+	 * index 0 is the static geometry, 1 the dynamic geometry.
 	 */
 	class cVulkanAccelStructure
 	{
@@ -41,6 +42,7 @@ namespace hpl {
 		~cVulkanAccelStructure();
 
 		bool Create(cVulkanDevice *apDevice, const cVulkanBvhTriangle *apTriangles, int alTriangleCount);
+		bool UpdateDynamic(cVulkanDevice *apDevice, const cVulkanBvhTriangle *apTriangles, int alTriangleCount);
 		void Destroy();
 
 		VkAccelerationStructureKHR GetHandle(){ return mTlas; }
@@ -48,22 +50,31 @@ namespace hpl {
 
 	private:
 		bool LoadFunctions();
+		bool CreateBlas(	VkDeviceAddress alVertexAddress, int alTriangleCount,
+							VkBuffer *apBuffer, void **apAlloc, VkAccelerationStructureKHR *apAs);
+		bool BuildTopLevel(void *apInstanceData, int alInstanceCount);
 
 		cVulkanDevice *mpDevice;
 
 		VkAccelerationStructureKHR mBlas;
+		VkAccelerationStructureKHR mDynamicBlas;
 		VkAccelerationStructureKHR mTlas;
 
 		VkBuffer mVertexBuffer;
 		void *mpVertexAlloc;
+		VkBuffer mDynamicVertexBuffer;
+		void *mpDynamicVertexAlloc;
 		VkBuffer mInstanceBuffer;
 		void *mpInstanceAlloc;
+		void *mpInstanceData;			//mapped pointer to the aligned instance array
+		VkDeviceAddress mlInstanceAddress;
 		VkBuffer mBlasBuffer;
 		void *mpBlasAlloc;
+		VkBuffer mDynamicBlasBuffer;
+		void *mpDynamicBlasAlloc;
 		VkBuffer mTlasBuffer;
 		void *mpTlasAlloc;
-		VkBuffer mScratchBuffer;
-		void *mpScratchAlloc;
+		VkDeviceSize mlScratchAlign;
 
 		PFN_vkCreateAccelerationStructureKHR mpCreateAccelerationStructure;
 		PFN_vkDestroyAccelerationStructureKHR mpDestroyAccelerationStructure;

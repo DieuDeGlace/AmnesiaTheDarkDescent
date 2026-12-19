@@ -124,8 +124,10 @@ RGBA G-buffer/accumulation buffers (the default) and logs `Lighting GI compute r
 .. rays, update 1/..)` at startup. Bounce shading tests up to two strongest shadow-casting lights
 per hit, handles box lights inside their volume and uses per-triangle albedo from the average
 diffuse texture color. Probe updates are amortized (a slice per frame; full refresh when the world
-or grid origin changes); `HPL_LIGHTING_QUALITY=low|medium|high` selects the preset. Dynamic objects
-are not in the BVH yet. Gameplay lighting and the sanity system must stay untouched (see the
+or grid origin changes); `HPL_LIGHTING_QUALITY=low|medium|high` selects the preset. Dynamic
+submeshes are collected from the dynamic container every 4th frame into a second BVH and a
+two-instance TLAS (static custom index 0, dynamic 1), so moving objects occlude and bounce GI in
+both traversal paths. Gameplay lighting and the sanity system must stay untouched (see the
 lighting plan).
 
 ## Known gaps and risks

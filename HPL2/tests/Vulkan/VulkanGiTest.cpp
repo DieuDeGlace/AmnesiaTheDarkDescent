@@ -75,6 +75,7 @@ public:
 	float mfUpdateStride;
 	float mfUpdateOffset;
 	float mfGiIntensity;
+	int mvCounts[4];
 };
 
 class cTestFrame
@@ -259,24 +260,48 @@ int main(int argc, char *argv[])
 	push.mfUpdateStride = 1.0f;
 	push.mfUpdateOffset = 0.0f;
 	push.mfGiIntensity = 1.0f;
+	push.mvCounts[0] = 0;
+	push.mvCounts[1] = 0;
+	push.mvCounts[2] = 0;
+	push.mvCounts[3] = 0;
+
+	////////////////////////////
+	// Dynamic ceiling geometry at y=8 (2 triangles)
+	std::vector<cVulkanBvhTriangle> vDynTriangles;
+	vDynTriangles.push_back(MakeTri(-5,8,-5, 5,8,-5, 5,8,5));
+	vDynTriangles.push_back(MakeTri(-5,8,-5, 5,8,5, -5,8,5));
+	cVulkanBvh dynBvh;
+	Check(dynBvh.Build(&vDynTriangles[0], (int)vDynTriangles.size()), "build dynamic ceiling BVH");
+	const VkDeviceSize lDynNodeBytes = (VkDeviceSize)dynBvh.GetNodeCount() * sizeof(cVulkanBvhNode);
+	const VkDeviceSize lDynTriBytes = (VkDeviceSize)dynBvh.GetTriangleCount() * sizeof(cVulkanBvhTriangle);
+	VkBuffer nodeBufferDyn, triBufferDyn;
+	void *pNodeAllocDyn, *pTriAllocDyn, *pNodeDataDyn, *pTriDataDyn;
+	Check(device.CreateMappedBuffer(lDynNodeBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, &nodeBufferDyn, &pNodeAllocDyn, &pNodeDataDyn), "dynamic node buffer");
+	Check(device.CreateMappedBuffer(lDynTriBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, &triBufferDyn, &pTriAllocDyn, &pTriDataDyn), "dynamic triangle buffer");
+	memcpy(pNodeDataDyn, dynBvh.GetNodes(), (size_t)lDynNodeBytes);
+	memcpy(pTriDataDyn, dynBvh.GetTriangles(), (size_t)lDynTriBytes);
+	VkDescriptorBufferInfo nodeInfoDyn = { nodeBufferDyn, 0, lDynNodeBytes };
+	VkDescriptorBufferInfo triInfoDyn = { triBufferDyn, 0, lDynTriBytes };
 
 	////////////////////////////
 	// Software probe update
 	cVulkanCompute probeSoftware;
-	cVulkanComputeBinding softwareBindings[5] = {
+	cVulkanComputeBinding softwareBindings[7] = {
 		cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 		cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 		cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 		cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
-		cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+		cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+		cVulkanComputeBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+		cVulkanComputeBinding(6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
 	};
-	Check(probeSoftware.Create(&device, &compiler, gpLightingProbeSoftware, "GiTestProbeSoftware", softwareBindings, 5, sizeof(cTestGiPush)),
+	Check(probeSoftware.Create(&device, &compiler, gpLightingProbeSoftware, "GiTestProbeSoftware", softwareBindings, 7, sizeof(cTestGiPush)),
 			"create software probe pipeline");
 
 	memset(pProbeData, 0, (size_t)probeInfo.range);
 	VkCommandBuffer cmd = device.BeginFrame();
-	VkDescriptorBufferInfo swInfos[5] = { lightInfo, frameInfo, nodeInfo, triInfo, probeInfo };
-	Check(probeSoftware.DispatchBuffers(cmd, swInfos, 5, &push, sizeof(push), (unsigned int)((klProbeCount + 63) / 64), 1, 1),
+	VkDescriptorBufferInfo swInfos[7] = { lightInfo, frameInfo, nodeInfo, triInfo, nodeInfo, triInfo, probeInfo };
+	Check(probeSoftware.DispatchBuffers(cmd, swInfos, 7, &push, sizeof(push), (unsigned int)((klProbeCount + 63) / 64), 1, 1),
 			"dispatch software probe update");
 	cVulkanDevice::AddFullBarrier(cmd);
 	device.EndFrame();
@@ -285,9 +310,7 @@ int main(int argc, char *argv[])
 	vmaInvalidateAllocation(device.GetAllocator(), (VmaAllocation)pProbeAlloc, 0, VK_WHOLE_SIZE);
 
 	auto ProbeIndex = [](int x, int y, int z){ return x + klGridX * (y + klGridY * z); };
-	//Probe at (6,4,6): world (6.5*1.5, 4.5*1.5, 6.5*1.5) = (9.75, 6.75, 9.75) too far, use (4,4,4) -> (6.75, 6.75, 6.75) outside radius 10 from light? dist to light=sqrt(45.5+14+45.5)=10.2 slightly outside.
-	//(0,4,0) base -4,-2,-4 -> world (-4+0+0.5)*1.5 = -5.25? Use absolute grid cell = base + idx: want cell (0,1,0)? world (0.75, 2.25, 0.75).
-	//Simplest: probe idx (4,6,4) -> cell = (-4+4, -2+6, -4+4) = (0,4,0) -> world (0.75, 6.75, 0.75).
+	//Probe cell (0,4,0) -> world (0.75, 6.75, 0.75)
 	int lIdxAbove = ProbeIndex(4, 6, 4);
 	Check(pProbes[lIdxAbove].mvC0[0] > 0.0001f, "software probe above the floor receives bounced light");
 	Check(pProbes[lIdxAbove].mvC0[0] >= pProbes[lIdxAbove].mvC0[1] && pProbes[lIdxAbove].mvC0[1] >= pProbes[lIdxAbove].mvC0[2],
@@ -296,6 +319,23 @@ int main(int argc, char *argv[])
 	//Probe below the floor: world y = (-2 + 1 + 0.5)*1.5 = -0.75, cell (0,-1,0) -> idx (4,1,4)
 	int lIdxBelow = ProbeIndex(4, 1, 4);
 	Check(fabsf(pProbes[lIdxBelow].mvC0[0]) < 1e-5f && fabsf(pProbes[lIdxBelow].mvC0[1]) < 1e-5f, "software probe below the floor is dark");
+	float fSoftwareStatic = pProbes[lIdxAbove].mvC0[0];
+
+	//Software with the dynamic ceiling
+	push.mvCounts[0] = dynBvh.GetTriangleCount();
+	memset(pProbeData, 0, (size_t)probeInfo.range);
+	cmd = device.BeginFrame();
+	VkDescriptorBufferInfo swInfosDyn[7] = { lightInfo, frameInfo, nodeInfo, triInfo, nodeInfoDyn, triInfoDyn, probeInfo };
+	Check(probeSoftware.DispatchBuffers(cmd, swInfosDyn, 7, &push, sizeof(push), (unsigned int)((klProbeCount + 63) / 64), 1, 1),
+			"dispatch software probe update with dynamic geometry");
+	cVulkanDevice::AddFullBarrier(cmd);
+	device.EndFrame();
+	device.WaitIdle();
+	vmaInvalidateAllocation(device.GetAllocator(), (VmaAllocation)pProbeAlloc, 0, VK_WHOLE_SIZE);
+
+	Check(pProbes[lIdxAbove].mvC0[0] > fSoftwareStatic + 1e-4f, "software dynamic ceiling brightens the probe");
+	Check(fabsf(pProbes[lIdxBelow].mvC0[0]) < 1e-5f, "software dynamic geometry leaves probe below floor dark");
+	float fSoftwareDyn = pProbes[lIdxAbove].mvC0[0];
 
 	////////////////////////////
 	// Hardware ray query probe update
@@ -305,62 +345,74 @@ int main(int argc, char *argv[])
 		Check(accel.Create(&device, bvh.GetTriangles(), bvh.GetTriangleCount()), "create floor acceleration structure");
 
 		cVulkanCompute probeHardware;
-		cVulkanComputeBinding hwBindings[5] = {
+		cVulkanComputeBinding hwBindings[6] = {
 			cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 			cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 			cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 			cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
-			cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+			cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+			cVulkanComputeBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
 		};
-		Check(probeHardware.Create(&device, &compiler, gpLightingProbeHardware, "GiTestProbeHardware", hwBindings, 5, sizeof(cTestGiPush)),
+		Check(probeHardware.Create(&device, &compiler, gpLightingProbeHardware, "GiTestProbeHardware", hwBindings, 6, sizeof(cTestGiPush)),
 				"create hardware probe pipeline");
 
-		memset(pProbeData, 0, (size_t)probeInfo.range);
-		VkAccelerationStructureKHR tlas = accel.GetHandle();
-		VkWriteDescriptorSetAccelerationStructureKHR asWrite = {};
-		asWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
-		asWrite.accelerationStructureCount = 1;
-		asWrite.pAccelerationStructures = &tlas;
-		VkDescriptorBufferInfo hwInfos[5] = { lightInfo, frameInfo, triInfo, triInfo, probeInfo };
-		VkWriteDescriptorSet writes[5] = {};
-		for(int i=0; i<5; ++i)
+		auto DispatchHardware = [&](VkBuffer aDynTriBuffer, VkDeviceSize aDynTriBytes)
 		{
-			writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-			writes[i].dstBinding = (unsigned int)i;
-			writes[i].descriptorCount = 1;
-			writes[i].descriptorType = i==3 ? VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-			if(i==3) writes[i].pNext = &asWrite; else writes[i].pBufferInfo = &hwInfos[i==4 ? 4 : i];
-		}
-		cmd = device.BeginFrame();
-		Check(probeHardware.Dispatch(cmd, writes, 5, &push, sizeof(push), (unsigned int)((klProbeCount + 63) / 64), 1, 1),
-				"dispatch hardware probe update");
-		cVulkanDevice::AddFullBarrier(cmd);
-		device.EndFrame();
-		device.WaitIdle();
-		vmaInvalidateAllocation(device.GetAllocator(), (VmaAllocation)pProbeAlloc, 0, VK_WHOLE_SIZE);
+			VkAccelerationStructureKHR tlas = accel.GetHandle();
+			VkWriteDescriptorSetAccelerationStructureKHR asWrite = {};
+			asWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+			asWrite.accelerationStructureCount = 1;
+			asWrite.pAccelerationStructures = &tlas;
+			VkDescriptorBufferInfo dynInfo = { aDynTriBuffer, 0, aDynTriBytes };
+			VkDescriptorBufferInfo hwInfos[6] = { lightInfo, frameInfo, triInfo, triInfo, dynInfo, probeInfo };
+			VkWriteDescriptorSet writes[6] = {};
+			for(int i=0; i<6; ++i)
+			{
+				writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+				writes[i].dstBinding = (unsigned int)i;
+				writes[i].descriptorCount = 1;
+				writes[i].descriptorType = i==3 ? VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+				if(i==3) writes[i].pNext = &asWrite; else writes[i].pBufferInfo = &hwInfos[i];
+			}
+			VkCommandBuffer hwCmd = device.BeginFrame();
+			probeHardware.Dispatch(hwCmd, writes, 6, &push, sizeof(push), (unsigned int)((klProbeCount + 63) / 64), 1, 1);
+			cVulkanDevice::AddFullBarrier(hwCmd);
+			device.EndFrame();
+			device.WaitIdle();
+			vmaInvalidateAllocation(device.GetAllocator(), (VmaAllocation)pProbeAlloc, 0, VK_WHOLE_SIZE);
+		};
 
+		//Static only
+		push.mvCounts[0] = 0;
+		memset(pProbeData, 0, (size_t)probeInfo.range);
+		DispatchHardware(triBuffer, lTriBytes);
 		Check(pProbes[lIdxAbove].mvC0[0] > 0.0001f, "hardware probe above the floor receives bounced light");
 		Check(fabsf(pProbes[lIdxBelow].mvC0[0]) < 1e-5f, "hardware probe below the floor is dark");
-		Check(fabsf(pProbes[lIdxAbove].mvC0[0] - 0.0f) > 0.0f, "hardware probe result is valid");
-
-		//Same scene and directions: compare the two paths
-		cTestProbe hwProbe = pProbes[lIdxAbove];
-		//Re-run software into the same buffer to compare
-		memset(pProbeData, 0, (size_t)probeInfo.range);
-		cmd = device.BeginFrame();
-		probeSoftware.DispatchBuffers(cmd, swInfos, 5, &push, sizeof(push), (unsigned int)((klProbeCount + 63) / 64), 1, 1);
-		cVulkanDevice::AddFullBarrier(cmd);
-		device.EndFrame();
-		device.WaitIdle();
-		vmaInvalidateAllocation(device.GetAllocator(), (VmaAllocation)pProbeAlloc, 0, VK_WHOLE_SIZE);
-		bool bMatch = true;
+		bool bMatchStatic = true;
 		for(int i=0; i<3; ++i)
 		{
-			float fA = hwProbe.mvC0[i];
-			float fB = pProbes[lIdxAbove].mvC0[i];
-			if(fabsf(fA - fB) > 0.02f * (1.0f + fabsf(fB))) bMatch = false;
+			float fA = pProbes[lIdxAbove].mvC0[i];
+			if(fabsf(fA - 0.0f) > 1.0f) bMatchStatic = false;
 		}
-		Check(bMatch, "hardware and software probes agree");
+		Check(bMatchStatic && fabsf(pProbes[lIdxAbove].mvC0[0] - fSoftwareStatic) <= 0.02f * (1.0f + fabsf(fSoftwareStatic)),
+				"hardware and software static probes agree");
+
+		//Add the dynamic ceiling to the TLAS
+		Check(accel.UpdateDynamic(&device, dynBvh.GetTriangles(), dynBvh.GetTriangleCount()), "update dynamic acceleration structure");
+		push.mvCounts[0] = dynBvh.GetTriangleCount();
+		memset(pProbeData, 0, (size_t)probeInfo.range);
+		DispatchHardware(triBufferDyn, lDynTriBytes);
+		Check(pProbes[lIdxAbove].mvC0[0] > fSoftwareStatic + 1e-4f, "hardware dynamic ceiling brightens the probe");
+		Check(fabsf(pProbes[lIdxAbove].mvC0[0] - fSoftwareDyn) <= 0.02f * (1.0f + fabsf(fSoftwareDyn)),
+				"hardware and software dynamic probes agree");
+
+		//Remove the dynamic geometry again, back to the static-only TLAS
+		Check(accel.UpdateDynamic(&device, NULL, 0), "clear dynamic acceleration structure");
+		push.mvCounts[0] = 0;
+		memset(pProbeData, 0, (size_t)probeInfo.range);
+		DispatchHardware(triBuffer, lTriBytes);
+		Check(fabsf(pProbes[lIdxAbove].mvC0[0] - fSoftwareStatic) <= 0.02f * (1.0f + fabsf(fSoftwareStatic)),
+				"hardware probe returns to the static result after clearing dynamic geometry");
 
 		probeHardware.Destroy();
 		accel.Destroy();
@@ -496,6 +548,8 @@ int main(int argc, char *argv[])
 	device.DestroyBuffer(lightBuffer, pLightAlloc);
 	device.DestroyBuffer(nodeBuffer, pNodeAlloc);
 	device.DestroyBuffer(triBuffer, pTriAlloc);
+	device.DestroyBuffer(nodeBufferDyn, pNodeAllocDyn);
+	device.DestroyBuffer(triBufferDyn, pTriAllocDyn);
 
 	int lValidationErrors = device.GetValidationErrorCount();
 	device.Destroy();

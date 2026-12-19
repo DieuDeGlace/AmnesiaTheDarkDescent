@@ -169,6 +169,17 @@ int main(int argc, char *argv[])
 	lighting.SetStaticGeometry(NULL, 0);
 	Check(lighting.GetStaticTriangleCount()==0, "static geometry can be cleared");
 
+	//Dynamic geometry
+	lighting.SetStaticGeometry(vGeometry, 2);
+	lighting.SetDynamicGeometry(vGeometry, 1);
+	Check(lighting.GetDynamicTriangleCount()==1, "dynamic geometry triangle count");
+	Check(lighting.GetDynamicNodeBuffer()!=VK_NULL_HANDLE, "dynamic geometry node buffer exists");
+	Check(lighting.GetDynamicTriangleBuffer()!=VK_NULL_HANDLE, "dynamic geometry triangle buffer exists");
+	lighting.SetDynamicGeometry(vGeometry, 2);
+	Check(lighting.GetDynamicTriangleCount()==2, "dynamic geometry can be updated");
+	lighting.SetDynamicGeometry(NULL, 0);
+	Check(lighting.GetDynamicTriangleCount()==0, "dynamic geometry can be cleared");
+
 	lighting.Destroy();
 	int lValidationErrors = device.GetValidationErrorCount();
 	device.Destroy();

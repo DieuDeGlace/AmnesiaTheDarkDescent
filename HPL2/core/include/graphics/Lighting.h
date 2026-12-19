@@ -116,6 +116,12 @@ namespace hpl {
 		virtual void SetStaticGeometry(const cLightingTriangle *apTriangles, int alTriangleCount) = 0;
 
 		/**
+		 * Replaces the dynamic world geometry (moving objects) used for ray traversal. Called at
+		 * most every few frames; an empty list removes the dynamic geometry.
+		 */
+		virtual void SetDynamicGeometry(const cLightingTriangle *apTriangles, int alTriangleCount) = 0;
+
+		/**
 		 * G-buffer and camera data are ready, called after the G-buffer pass and before direct light
 		 * accumulation. apGBufferTextures are the four deferred G-buffer textures.
 		 */

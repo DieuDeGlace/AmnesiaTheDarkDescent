@@ -80,6 +80,7 @@ namespace hpl {
 		float mfUpdateStride;		//probe update amortization: update probes where index % stride == offset
 		float mfUpdateOffset;
 		float mfGiIntensity;		//indirect intensity multiplier (gather)
+		int mvCounts[4];			//x: dynamic triangle count (0 = no dynamic geometry)
 	};
 
 	//-----------------------------------------------------------------------
@@ -94,6 +95,14 @@ namespace hpl {
 		: mpDevice(NULL),
 		  mlNodeBytes(0),
 		  mlTriangleBytes(0),
+		  mlNodeBytesDyn(0),
+		  mlTriangleBytesDyn(0),
+		  mlNodeCapacityDyn(0),
+		  mlTriangleCapacityDyn(0),
+		  mlDynamicTriangleCount(0),
+		  mlPrevDynamicTriCount(0),
+		  mbHardwareDynamicOk(true),
+		  mbDynamicWarned(false),
 		  mpGfx(NULL),
 		  mbComputeReady(false),
 		  mbHardwareProbeReady(false),
@@ -119,6 +128,12 @@ namespace hpl {
 		mpVTriangleAlloc = NULL;
 		mVProbeBuffer = VK_NULL_HANDLE;
 		mpProbeAlloc = NULL;
+		mVNodeBufferDyn = VK_NULL_HANDLE;
+		mpVNodeAllocDyn = NULL;
+		mpVNodeDataDyn = NULL;
+		mVTriangleBufferDyn = VK_NULL_HANDLE;
+		mpVTriangleAllocDyn = NULL;
+		mpVTriangleDataDyn = NULL;
 		mlPrevBaseCell[0] = 0;
 		mlPrevBaseCell[1] = 0;
 		mlPrevBaseCell[2] = 0;
@@ -191,15 +206,18 @@ namespace hpl {
 		if(pCompiler==NULL) return false;
 
 		///////////////
-		// Probe update (software BVH)
-		cVulkanComputeBinding softwareBindings[5] = {
+		// Probe update (software BVH): lights, frame, static nodes, static tris, dynamic nodes,
+		// dynamic tris, probes
+		cVulkanComputeBinding softwareBindings[7] = {
 			cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 			cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 			cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 			cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
-			cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+			cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+			cVulkanComputeBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+			cVulkanComputeBinding(6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
 		};
-		if(mProbeSoftware.Create(mpDevice, pCompiler, gpLightingProbeSoftware, "LightingProbeSoftware", softwareBindings, 5, sizeof(cLightingGiPush))==false)
+		if(mProbeSoftware.Create(mpDevice, pCompiler, gpLightingProbeSoftware, "LightingProbeSoftware", softwareBindings, 7, sizeof(cLightingGiPush))==false)
 		{
 			Error("Could not create the lighting GI probe compute pipeline\n");
 			return false;
@@ -224,16 +242,18 @@ namespace hpl {
 
 		///////////////
 		// Probe update (hardware ray query), optional. The acceleration structure comes with the static geometry.
+		// Bindings: lights, frame, static tris, acceleration structure, dynamic tris, probes
 		if(mpDevice->GetRayQuerySupported())
 		{
-			cVulkanComputeBinding hardwareBindings[5] = {
+			cVulkanComputeBinding hardwareBindings[6] = {
 				cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 				cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 				cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 				cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
-				cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+				cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+				cVulkanComputeBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
 			};
-			if(mProbeHardware.Create(mpDevice, pCompiler, gpLightingProbeHardware, "LightingProbeHardware", hardwareBindings, 5, sizeof(cLightingGiPush)))
+			if(mProbeHardware.Create(mpDevice, pCompiler, gpLightingProbeHardware, "LightingProbeHardware", hardwareBindings, 6, sizeof(cLightingGiPush)))
 				mbHardwareProbeReady = true;
 			else
 				Warning("Could not create the hardware ray query probe pipeline, using software traversal\n");
@@ -292,15 +312,30 @@ namespace hpl {
 		{
 			if(mVNodeBuffer) mpDevice->DestroyBuffer(mVNodeBuffer, mpVNodeAlloc);
 			if(mVTriangleBuffer) mpDevice->DestroyBuffer(mVTriangleBuffer, mpVTriangleAlloc);
+			if(mVNodeBufferDyn) mpDevice->DestroyBuffer(mVNodeBufferDyn, mpVNodeAllocDyn);
+			if(mVTriangleBufferDyn) mpDevice->DestroyBuffer(mVTriangleBufferDyn, mpVTriangleAllocDyn);
 			if(mVProbeBuffer) mpDevice->DestroyBuffer(mVProbeBuffer, mpProbeAlloc);
 			mVNodeBuffer = VK_NULL_HANDLE;
 			mpVNodeAlloc = NULL;
 			mVTriangleBuffer = VK_NULL_HANDLE;
 			mpVTriangleAlloc = NULL;
+			mVNodeBufferDyn = VK_NULL_HANDLE;
+			mpVNodeAllocDyn = NULL;
+			mpVNodeDataDyn = NULL;
+			mVTriangleBufferDyn = VK_NULL_HANDLE;
+			mpVTriangleAllocDyn = NULL;
+			mpVTriangleDataDyn = NULL;
 			mVProbeBuffer = VK_NULL_HANDLE;
 			mpProbeAlloc = NULL;
 			mlNodeBytes = 0;
 			mlTriangleBytes = 0;
+			mlNodeBytesDyn = 0;
+			mlTriangleBytesDyn = 0;
+			mlNodeCapacityDyn = 0;
+			mlTriangleCapacityDyn = 0;
+			mlDynamicTriangleCount = 0;
+			mlPrevDynamicTriCount = 0;
+			mbHardwareDynamicOk = true;
 			for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
 			{
 				if(mvLightBuffer[i]) mpDevice->DestroyBuffer(mvLightBuffer[i], mvpLightAlloc[i]);
@@ -320,6 +355,7 @@ namespace hpl {
 		mlLightCount = 0;
 		mlFrameIndex = 0;
 		mStaticBvh.Clear();
+		mDynamicBvh.Clear();
 	}
 
 	//-----------------------------------------------------------------------
@@ -339,6 +375,10 @@ namespace hpl {
 		mlNodeBytes = 0;
 		mlTriangleBytes = 0;
 		mStaticBvh.Clear();
+		mDynamicBvh.Clear();
+		mlDynamicTriangleCount = 0;
+		mlPrevDynamicTriCount = 0;
+		mbHardwareDynamicOk = true;
 		mbHasPrevBaseCell = false;
 		mbForceFullProbeUpdate = true;
 
@@ -410,6 +450,120 @@ namespace hpl {
 
 		Log(" Lighting static geometry: %d triangles, %d BVH nodes, hardware ray query %s\n",
 			lTriangleCount, lNodeCount, bHardware ? "yes" : "no");
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanLighting::SetDynamicGeometry(const cLightingTriangle *apTriangles, int alTriangleCount)
+	{
+		if(mpDevice==NULL) return;
+
+		int lCount = (apTriangles && alTriangleCount>0) ? alTriangleCount : 0;
+		if(lCount > 0)
+		{
+			std::vector<cVulkanBvhTriangle> vTriangles(lCount);
+			for(int i=0; i<lCount; ++i)
+			{
+				cVulkanBvhTriangle &dst = vTriangles[i];
+				const cLightingTriangle &src = apTriangles[i];
+				memset(&dst, 0, sizeof(dst));
+				for(int a=0; a<3; ++a)
+				{
+					dst.mvP0[a] = src.mvP0[a];
+					dst.mvP1[a] = src.mvP1[a];
+					dst.mvP2[a] = src.mvP2[a];
+				}
+				dst.mvP0[3] = src.mvAlbedo[0];
+				dst.mvP1[3] = src.mvAlbedo[1];
+				dst.mvP2[3] = src.mvAlbedo[2];
+			}
+
+			if(mDynamicBvh.Build(&vTriangles[0], lCount)==false)
+			{
+				Error("Could not build the dynamic lighting BVH\n");
+				mDynamicBvh.Clear();
+				lCount = 0;
+			}
+		}
+		else
+		{
+			mDynamicBvh.Clear();
+		}
+
+		int lTriangleCount = mDynamicBvh.GetTriangleCount();
+		bool bBuffersOk = true;
+		if(lTriangleCount > 0)
+		{
+			const VkDeviceSize lNodeBytes = (VkDeviceSize)mDynamicBvh.GetNodeCount() * sizeof(cVulkanBvhNode);
+			const VkDeviceSize lTriBytes = (VkDeviceSize)lTriangleCount * sizeof(cVulkanBvhTriangle);
+
+			if(lNodeBytes > mlNodeCapacityDyn)
+			{
+				if(mVNodeBufferDyn) mpDevice->DestroyBuffer(mVNodeBufferDyn, mpVNodeAllocDyn);
+				mVNodeBufferDyn = VK_NULL_HANDLE;
+				mpVNodeAllocDyn = NULL;
+				mpVNodeDataDyn = NULL;
+				mlNodeCapacityDyn = 0;
+				if(mpDevice->CreateMappedBuffer(lNodeBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false,
+												&mVNodeBufferDyn, &mpVNodeAllocDyn, &mpVNodeDataDyn)==false)
+					bBuffersOk = false;
+				else
+					mlNodeCapacityDyn = lNodeBytes;
+			}
+			if(bBuffersOk && lTriBytes > mlTriangleCapacityDyn)
+			{
+				if(mVTriangleBufferDyn) mpDevice->DestroyBuffer(mVTriangleBufferDyn, mpVTriangleAllocDyn);
+				mVTriangleBufferDyn = VK_NULL_HANDLE;
+				mpVTriangleAllocDyn = NULL;
+				mpVTriangleDataDyn = NULL;
+				mlTriangleCapacityDyn = 0;
+				if(mpDevice->CreateMappedBuffer(lTriBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false,
+												&mVTriangleBufferDyn, &mpVTriangleAllocDyn, &mpVTriangleDataDyn)==false)
+					bBuffersOk = false;
+				else
+					mlTriangleCapacityDyn = lTriBytes;
+			}
+
+			if(bBuffersOk)
+			{
+				memcpy(mpVNodeDataDyn, mDynamicBvh.GetNodes(), (size_t)lNodeBytes);
+				memcpy(mpVTriangleDataDyn, mDynamicBvh.GetTriangles(), (size_t)lTriBytes);
+				mlNodeBytesDyn = lNodeBytes;
+				mlTriangleBytesDyn = lTriBytes;
+			}
+			else
+			{
+				Error("Could not create the dynamic lighting BVH buffers\n");
+				mDynamicBvh.Clear();
+				lTriangleCount = 0;
+			}
+		}
+		if(lTriangleCount==0)
+		{
+			mlNodeBytesDyn = 0;
+			mlTriangleBytesDyn = 0;
+		}
+		mlDynamicTriangleCount = lTriangleCount;
+
+		//Hardware acceleration structure: rebuild the dynamic BLAS and the two-instance TLAS
+		if(mpDevice->GetRayQuerySupported() && mAccelStructure.IsValid())
+		{
+			if(lTriangleCount > 0 || mlPrevDynamicTriCount > 0)
+			{
+				bool bOk = mAccelStructure.UpdateDynamic(mpDevice, lTriangleCount > 0 ? mDynamicBvh.GetTriangles() : NULL, lTriangleCount);
+				if(bOk==false && mbDynamicWarned==false)
+				{
+					Warning("Could not update the dynamic lighting acceleration structure, using software traversal\n");
+					mbDynamicWarned = true;
+				}
+				mbHardwareDynamicOk = bOk;
+			}
+		}
+		else
+		{
+			mbHardwareDynamicOk = true;
+		}
+		mlPrevDynamicTriCount = lTriangleCount;
 	}
 
 	//-----------------------------------------------------------------------
@@ -556,6 +710,10 @@ namespace hpl {
 		push.mfUpdateStride = (float)lUpdateStride;
 		push.mfUpdateOffset = (float)lUpdateOffset;
 		push.mfGiIntensity = 1.0f;
+		push.mvCounts[0] = mlDynamicTriangleCount;
+		push.mvCounts[1] = 0;
+		push.mvCounts[2] = 0;
+		push.mvCounts[3] = 0;
 
 		////////////////////////////
 		// Compute is only allowed outside dynamic rendering. Direct light accumulation is done.
@@ -582,6 +740,16 @@ namespace hpl {
 		triInfo.offset = 0;
 		triInfo.range = mlTriangleBytes;
 
+		VkDescriptorBufferInfo nodeInfoDyn = {};
+		nodeInfoDyn.buffer = mVNodeBufferDyn ? mVNodeBufferDyn : mVNodeBuffer;
+		nodeInfoDyn.offset = 0;
+		nodeInfoDyn.range = mVNodeBufferDyn ? mlNodeBytesDyn : mlNodeBytes;
+
+		VkDescriptorBufferInfo triInfoDyn = {};
+		triInfoDyn.buffer = mVTriangleBufferDyn ? mVTriangleBufferDyn : mVTriangleBuffer;
+		triInfoDyn.offset = 0;
+		triInfoDyn.range = mVTriangleBufferDyn ? mlTriangleBytesDyn : mlTriangleBytes;
+
 		VkDescriptorBufferInfo probeInfo = {};
 		probeInfo.buffer = mVProbeBuffer;
 		probeInfo.offset = 0;
@@ -593,7 +761,7 @@ namespace hpl {
 		unsigned int lProbeGroups = (unsigned int)((lActiveProbes + 63) / 64);
 		bool bHardwareProbe = false;
 		VkAccelerationStructureKHR tlas = mAccelStructure.GetHandle();
-		if(mbHardwareProbeReady && tlas!=VK_NULL_HANDLE)
+		if(mbHardwareProbeReady && mbHardwareDynamicOk && tlas!=VK_NULL_HANDLE)
 		{
 			VkAccelerationStructureKHR tlasLocal = tlas;
 			VkWriteDescriptorSetAccelerationStructureKHR asWrite = {};
@@ -601,9 +769,10 @@ namespace hpl {
 			asWrite.accelerationStructureCount = 1;
 			asWrite.pAccelerationStructures = &tlasLocal;
 
-			VkDescriptorBufferInfo hwInfos[5] = { lightInfo, frameInfo, triInfo, triInfo, probeInfo };
-			VkWriteDescriptorSet writes[5] = {};
-			for(int i=0; i<5; ++i)
+			//Bindings: lights, frame, static tris, acceleration structure, dynamic tris, probes
+			VkDescriptorBufferInfo hwInfos[6] = { lightInfo, frameInfo, triInfo, triInfo, triInfoDyn, probeInfo };
+			VkWriteDescriptorSet writes[6] = {};
+			for(int i=0; i<6; ++i)
 			{
 				writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 				writes[i].dstBinding = (unsigned int)i;
@@ -619,13 +788,16 @@ namespace hpl {
 			writes[3].pNext = &asWrite;
 			writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 			writes[4].pBufferInfo = &hwInfos[4];
+			writes[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+			writes[5].pBufferInfo = &hwInfos[5];
 
-			bHardwareProbe = mProbeHardware.Dispatch(cmd, writes, 5, &push, sizeof(push), lProbeGroups, 1, 1);
+			bHardwareProbe = mProbeHardware.Dispatch(cmd, writes, 6, &push, sizeof(push), lProbeGroups, 1, 1);
 		}
 		if(bHardwareProbe==false)
 		{
-			VkDescriptorBufferInfo swInfos[5] = { lightInfo, frameInfo, nodeInfo, triInfo, probeInfo };
-			mProbeSoftware.DispatchBuffers(cmd, swInfos, 5, &push, sizeof(push), lProbeGroups, 1, 1);
+			//Bindings: lights, frame, static nodes, static tris, dynamic nodes, dynamic tris, probes
+			VkDescriptorBufferInfo swInfos[7] = { lightInfo, frameInfo, nodeInfo, triInfo, nodeInfoDyn, triInfoDyn, probeInfo };
+			mProbeSoftware.DispatchBuffers(cmd, swInfos, 7, &push, sizeof(push), lProbeGroups, 1, 1);
 		}
 
 		//Probe writes must be visible to the gather

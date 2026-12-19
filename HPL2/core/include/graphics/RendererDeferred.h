@@ -230,8 +230,10 @@ namespace hpl {
 
 		void AddLightsToLighting(iLighting *apLighting);
 		void BuildLightingGeometry(iLighting *apLighting);
+		void BuildDynamicLightingGeometry(iLighting *apLighting);
 
 		cWorld *mpLightingWorld;	//World the lighting static geometry was built for
+		int mlLightingDynamicCounter;	//Frames until the dynamic lighting geometry is refreshed again
 
 		////////////////
 		//Draw helpers

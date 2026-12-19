@@ -22,10 +22,10 @@
 
 namespace hpl {
 
-	//Probe update push constants: baseCell.xyz grid base cell, grid.x spacing, grid.yzw dims,
-	//params.x ray count, params.y update stride, params.z update offset, params.w GI intensity.
-	//The software and hardware probe variants share the lighting math and differ in TraceScene()
-	//and the binding of the acceleration structure.
+	//Push constants shared by the GI passes:
+	//baseCell.xyz grid base cell, grid.x spacing, grid.yzw dims,
+	//params.x ray count, params.y update stride, params.z update offset, params.w GI intensity,
+	//counts.x dynamic triangle count (0 when there is no dynamic geometry buffer).
 
 	//Software BVH traversal probe update
 	static const char *gpLightingProbeSoftware =
@@ -43,65 +43,74 @@ layout(std430, set = 0, binding = 1) readonly buffer FrameData {
 } gFrame;
 layout(std430, set = 0, binding = 2) readonly buffer Nodes { Node nodes[]; } gNodes;
 layout(std430, set = 0, binding = 3) readonly buffer Tris { Tri tris[]; } gTris;
-layout(std430, set = 0, binding = 4) writeonly buffer Probes { Probe probes[]; } gProbes;
-layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; } pc;
+layout(std430, set = 0, binding = 4) readonly buffer DynNodes { Node nodes[]; } gDynNodes;
+layout(std430, set = 0, binding = 5) readonly buffer DynTris { Tri tris[]; } gDynTris;
+layout(std430, set = 0, binding = 6) writeonly buffer Probes { Probe probes[]; } gProbes;
+layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; ivec4 counts; } pc;
 const float kRayTMin = 0.02;
 const float kRayTMax = 30.0;
 
-bool TraceScene(vec3 origin, vec3 dir, float tmax, out float hitT, out int hitTri)
+bool TraceScene(vec3 origin, vec3 dir, float tmax, out float hitT, out int hitBuf, out int hitTri)
 {
 	vec3 invDir;
 	invDir.x = abs(dir.x) > 1e-8 ? 1.0 / dir.x : (dir.x >= 0.0 ? 1e12 : -1e12);
 	invDir.y = abs(dir.y) > 1e-8 ? 1.0 / dir.y : (dir.y >= 0.0 ? 1e12 : -1e12);
 	invDir.z = abs(dir.z) > 1e-8 ? 1.0 / dir.z : (dir.z >= 0.0 ? 1e12 : -1e12);
-	int stack[64];
-	int sp = 0;
-	stack[sp++] = 0;
 	float bestT = tmax;
 	int bestTri = -1;
-	while(sp > 0)
+	int bestBuf = 0;
+	for(int pass = 0; pass < 2; ++pass)
 	{
-		int nodeIdx = stack[--sp];
-		Node n = gNodes.nodes[nodeIdx];
-		vec3 vMin = vec3(n.mvMin[0], n.mvMin[1], n.mvMin[2]);
-		vec3 vMax = vec3(n.mvMax[0], n.mvMax[1], n.mvMax[2]);
-		vec3 t0 = (vMin - origin) * invDir;
-		vec3 t1 = (vMax - origin) * invDir;
-		vec3 tsmall = min(t0, t1);
-		vec3 tbig = max(t0, t1);
-		float tNear = max(max(tsmall.x, tsmall.y), max(tsmall.z, kRayTMin));
-		float tFar = min(min(tbig.x, tbig.y), min(tbig.z, bestT));
-		if(tFar < tNear) continue;
-		if(n.mlTriangleCount > 0)
+		if(pass == 1 && pc.counts.x <= 0) break;
+		int stack[64];
+		int sp = 0;
+		stack[sp++] = 0;
+		while(sp > 0)
 		{
-			for(int i = 0; i < n.mlTriangleCount; ++i)
+			int nodeIdx = stack[--sp];
+			Node n = (pass == 0) ? gNodes.nodes[nodeIdx] : gDynNodes.nodes[nodeIdx];
+			vec3 vMin = vec3(n.mvMin[0], n.mvMin[1], n.mvMin[2]);
+			vec3 vMax = vec3(n.mvMax[0], n.mvMax[1], n.mvMax[2]);
+			vec3 t0 = (vMin - origin) * invDir;
+			vec3 t1 = (vMax - origin) * invDir;
+			vec3 tsmall = min(t0, t1);
+			vec3 tbig = max(t0, t1);
+			float tNear = max(max(tsmall.x, tsmall.y), max(tsmall.z, kRayTMin));
+			float tFar = min(min(tbig.x, tbig.y), min(tbig.z, bestT));
+			if(tFar < tNear) continue;
+			if(n.mlTriangleCount > 0)
 			{
-				int ti = n.mlLeft + i;
-				vec3 p0 = gTris.tris[ti].mvP0.xyz;
-				vec3 p1 = gTris.tris[ti].mvP1.xyz;
-				vec3 p2 = gTris.tris[ti].mvP2.xyz;
-				vec3 e1 = p1 - p0;
-				vec3 e2 = p2 - p0;
-				vec3 pv = cross(dir, e2);
-				float det = dot(e1, pv);
-				if(abs(det) < 1e-8) continue;
-				float invDet = 1.0 / det;
-				vec3 tv = origin - p0;
-				float u = dot(tv, pv) * invDet;
-				if(u < 0.0 || u > 1.0) continue;
-				vec3 qv = cross(tv, e1);
-				float v = dot(dir, qv) * invDet;
-				if(v < 0.0 || u + v > 1.0) continue;
-				float t = dot(e2, qv) * invDet;
-				if(t > kRayTMin && t < bestT) { bestT = t; bestTri = ti; }
+				for(int i = 0; i < n.mlTriangleCount; ++i)
+				{
+					int ti = n.mlLeft + i;
+					Tri tri = (pass == 0) ? gTris.tris[ti] : gDynTris.tris[ti];
+					vec3 p0 = tri.mvP0.xyz;
+					vec3 p1 = tri.mvP1.xyz;
+					vec3 p2 = tri.mvP2.xyz;
+					vec3 e1 = p1 - p0;
+					vec3 e2 = p2 - p0;
+					vec3 pv = cross(dir, e2);
+					float det = dot(e1, pv);
+					if(abs(det) < 1e-8) continue;
+					float invDet = 1.0 / det;
+					vec3 tv = origin - p0;
+					float u = dot(tv, pv) * invDet;
+					if(u < 0.0 || u > 1.0) continue;
+					vec3 qv = cross(tv, e1);
+					float v = dot(dir, qv) * invDet;
+					if(v < 0.0 || u + v > 1.0) continue;
+					float t = dot(e2, qv) * invDet;
+					if(t > kRayTMin && t < bestT) { bestT = t; bestTri = ti; bestBuf = pass; }
+				}
 			}
-		}
-		else
-		{
-			if(sp < 62) { stack[sp++] = n.mlRight; stack[sp++] = n.mlLeft; }
+			else
+			{
+				if(sp < 62) { stack[sp++] = n.mlRight; stack[sp++] = n.mlLeft; }
+			}
 		}
 	}
 	hitT = bestT;
+	hitBuf = bestBuf;
 	hitTri = bestTri;
 	return bestTri >= 0;
 }
@@ -179,8 +188,9 @@ vec3 ShadeDirect(vec3 hitPos, vec3 hitNormal)
 		if(dist > 0.01)
 		{
 			float st;
+			int sbuf;
 			int stri;
-			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, stri)) sum -= c1;
+			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, sbuf, stri)) sum -= c1;
 		}
 	}
 	if(has2)
@@ -190,8 +200,9 @@ vec3 ShadeDirect(vec3 hitPos, vec3 hitNormal)
 		if(dist > 0.01)
 		{
 			float st;
+			int sbuf;
 			int stri;
-			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, stri)) sum -= c2;
+			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, sbuf, stri)) sum -= c2;
 		}
 	}
 	return max(sum, vec3(0.0));
@@ -224,10 +235,11 @@ void main()
 		float rad = sqrt(max(0.0, 1.0 - z * z));
 		vec3 dir = vec3(rad * cos(phi), z, rad * sin(phi));
 		float hitT = 0.0;
+		int hitBuf = 0;
 		int hitTri = -1;
-		if(TraceScene(probePos, dir, kRayTMax, hitT, hitTri))
+		if(TraceScene(probePos, dir, kRayTMax, hitT, hitBuf, hitTri))
 		{
-			Tri tri = gTris.tris[hitTri];
+			Tri tri = (hitBuf == 0) ? gTris.tris[hitTri] : gDynTris.tris[hitTri];
 			vec3 p0 = tri.mvP0.xyz;
 			vec3 p1 = tri.mvP1.xyz;
 			vec3 p2 = tri.mvP2.xyz;
@@ -273,18 +285,20 @@ layout(std430, set = 0, binding = 1) readonly buffer FrameData {
 } gFrame;
 layout(std430, set = 0, binding = 2) readonly buffer Tris { Tri tris[]; } gTris;
 layout(set = 0, binding = 3) uniform accelerationStructureEXT gTopLevel;
-layout(std430, set = 0, binding = 4) writeonly buffer Probes { Probe probes[]; } gProbes;
-layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; } pc;
+layout(std430, set = 0, binding = 4) readonly buffer DynTris { Tri tris[]; } gDynTris;
+layout(std430, set = 0, binding = 5) writeonly buffer Probes { Probe probes[]; } gProbes;
+layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; ivec4 counts; } pc;
 const float kRayTMin = 0.02;
 const float kRayTMax = 30.0;
 
-bool TraceScene(vec3 origin, vec3 dir, float tmax, out float hitT, out int hitTri)
+bool TraceScene(vec3 origin, vec3 dir, float tmax, out float hitT, out int hitBuf, out int hitTri)
 {
 	rayQueryEXT rq;
 	rayQueryInitializeEXT(rq, gTopLevel, gl_RayFlagsOpaqueEXT, 0xFF, origin, kRayTMin, dir, tmax);
 	while(rayQueryProceedEXT(rq)) {}
 	if(rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionTriangleEXT) return false;
 	hitT = rayQueryGetIntersectionTEXT(rq, true);
+	hitBuf = int(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true));
 	hitTri = int(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
 	return true;
 }
@@ -362,8 +376,9 @@ vec3 ShadeDirect(vec3 hitPos, vec3 hitNormal)
 		if(dist > 0.01)
 		{
 			float st;
+			int sbuf;
 			int stri;
-			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, stri)) sum -= c1;
+			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, sbuf, stri)) sum -= c1;
 		}
 	}
 	if(has2)
@@ -373,8 +388,9 @@ vec3 ShadeDirect(vec3 hitPos, vec3 hitNormal)
 		if(dist > 0.01)
 		{
 			float st;
+			int sbuf;
 			int stri;
-			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, stri)) sum -= c2;
+			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, sbuf, stri)) sum -= c2;
 		}
 	}
 	return max(sum, vec3(0.0));
@@ -407,10 +423,11 @@ void main()
 		float rad = sqrt(max(0.0, 1.0 - z * z));
 		vec3 dir = vec3(rad * cos(phi), z, rad * sin(phi));
 		float hitT = 0.0;
+		int hitBuf = 0;
 		int hitTri = -1;
-		if(TraceScene(probePos, dir, kRayTMax, hitT, hitTri))
+		if(TraceScene(probePos, dir, kRayTMax, hitT, hitBuf, hitTri))
 		{
-			Tri tri = gTris.tris[hitTri];
+			Tri tri = (hitBuf == 0) ? gTris.tris[hitTri] : gDynTris.tris[hitTri];
 			vec3 p0 = tri.mvP0.xyz;
 			vec3 p1 = tri.mvP1.xyz;
 			vec3 p2 = tri.mvP2.xyz;
@@ -455,7 +472,7 @@ layout(set = 0, binding = 2, rgba8) readonly uniform image2D gDiffuseTex;
 layout(set = 0, binding = 3, rgba8) readonly uniform image2D gNormalTex;
 layout(set = 0, binding = 4, rgba8) readonly uniform image2D gDepthTex;
 layout(set = 0, binding = 5, rgba8) uniform image2D gAccumTex;
-layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; } pc;
+layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; ivec4 counts; } pc;
 const float kPi = 3.14159265;
 
 vec3 MulPoint(float m[16], vec3 p)

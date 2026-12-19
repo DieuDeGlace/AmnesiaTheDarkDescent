@@ -200,6 +200,7 @@ namespace hpl {
 		mbReflectionTextureCleared = false;
 
 		mpLightingWorld = NULL;
+		mlLightingDynamicCounter = 0;
 	}
 
 	//-----------------------------------------------------------------------
@@ -859,6 +860,18 @@ namespace hpl {
 			{
 				BuildLightingGeometry(pLighting);
 				mpLightingWorld = mpCurrentWorld;
+				mlLightingDynamicCounter = 0;
+			}
+			//Dynamic objects move rarely compared to the frame rate; refreshing every few frames
+			//cuts the CPU BVH rebuild and TLAS update cost.
+			if(mlLightingDynamicCounter <= 0)
+			{
+				BuildDynamicLightingGeometry(pLighting);
+				mlLightingDynamicCounter = 3;
+			}
+			else
+			{
+				--mlLightingDynamicCounter;
 			}
 			pLighting->BeginFrame();
 			AddLightsToLighting(pLighting);
@@ -1820,6 +1833,23 @@ namespace hpl {
 		}
 
 		apLighting->SetStaticGeometry(vTriangles.empty() ? NULL : &vTriangles[0], (int)vTriangles.size());
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::BuildDynamicLightingGeometry(iLighting *apLighting)
+	{
+		if(apLighting==NULL || mpCurrentWorld==NULL) return;
+
+		std::vector<cLightingTriangle> vTriangles;
+		iRenderableContainer *pContainer = mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Dynamic);
+		if(pContainer)
+		{
+			pContainer->UpdateBeforeRendering();
+			CollectLightingGeometryNode(pContainer->GetRoot(), vTriangles);
+		}
+
+		apLighting->SetDynamicGeometry(vTriangles.empty() ? NULL : &vTriangles[0], (int)vTriangles.size());
 	}
 
 	//-----------------------------------------------------------------------

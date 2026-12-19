@@ -62,6 +62,7 @@ namespace hpl {
 		void BeginFrame() override;
 		void AddLight(const cLightingLight &aLight) override;
 		void SetStaticGeometry(const cLightingTriangle *apTriangles, int alTriangleCount) override;
+		void SetDynamicGeometry(const cLightingTriangle *apTriangles, int alTriangleCount) override;
 		void SetGBuffer(	const cLightingFrame &aFrame,
 							const iTexture *apGBufferTextures[4],
 							iFrameBuffer *apGBufferFrameBuffer,
@@ -100,6 +101,10 @@ namespace hpl {
 		VkBuffer GetProbeBuffer(){ return mVProbeBuffer; }
 		bool IsGiReady(){ return mbComputeReady; }
 
+		int GetDynamicTriangleCount(){ return mlDynamicTriangleCount; }
+		VkBuffer GetDynamicNodeBuffer(){ return mVNodeBufferDyn; }
+		VkBuffer GetDynamicTriangleBuffer(){ return mVTriangleBufferDyn; }
+
 	private:
 		cVulkanDevice *mpDevice;
 
@@ -119,6 +124,22 @@ namespace hpl {
 		VkDeviceSize mlNodeBytes;
 		VkDeviceSize mlTriangleBytes;
 		cVulkanAccelStructure mAccelStructure;
+
+		cVulkanBvh mDynamicBvh;
+		VkBuffer mVNodeBufferDyn;
+		void *mpVNodeAllocDyn;
+		void *mpVNodeDataDyn;
+		VkBuffer mVTriangleBufferDyn;
+		void *mpVTriangleAllocDyn;
+		void *mpVTriangleDataDyn;
+		VkDeviceSize mlNodeBytesDyn;
+		VkDeviceSize mlTriangleBytesDyn;
+		VkDeviceSize mlNodeCapacityDyn;
+		VkDeviceSize mlTriangleCapacityDyn;
+		int mlDynamicTriangleCount;
+		int mlPrevDynamicTriCount;
+		bool mbHardwareDynamicOk;
+		bool mbDynamicWarned;
 
 		cLowLevelGraphicsVulkan *mpGfx;
 		cVulkanCompute mProbeSoftware;

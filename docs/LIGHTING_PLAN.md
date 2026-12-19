@@ -92,8 +92,15 @@ separate ray-traced value, which is where its sanity behaviour diverges. We do n
       `HPL_LIGHTING_QUALITY=low|medium|high` (grid dims, rays per probe, update stride) and
       per-triangle albedo from the average material diffuse texture color (`GetAverageColor` on
       textures; stored in the spare w components of the BVH triangle vertices)
-- [ ] **M3b (part 2)** dynamic objects in the BVH/TLAS, more accurate material albedo, tuning
-      after in-game testing (grid size/spacing, ray count, GI intensity)
+- [x] **M3b (part 2)** dynamic objects in the BVH/TLAS: `cRendererDeferred` collects the visible
+      submeshes of the dynamic container every 4th frame and calls `iLighting::SetDynamicGeometry`;
+      `cVulkanLighting` keeps a second BVH with reusable mapped node/triangle buffers (software
+      path) and `cVulkanAccelStructure::UpdateDynamic` rebuilds the dynamic BLAS and the
+      two-instance TLAS (static custom index 0, dynamic custom index 1; hardware path). Both probe
+      shader variants trace static + dynamic geometry and shadow rays test both. Covered by
+      `VulkanGiTest` (dynamic ceiling brightens the probe, clearing it returns to the static result)
+- [ ] **M3b (part 3)** tuning after in-game testing (grid size/spacing, ray count, GI intensity,
+      dynamic refresh interval/transform handling) and more accurate per-surface albedo
 - Quality presets: Low = 10x6x10 grid, 4 rays, update 1/8 per frame; Medium (default) =
       12x8x12, 8 rays, update 1/4; High = 16x10x16, 16 rays, update 1/2.
 - [ ] **M4** optional ray-traced shadows, quality presets, auto-performance scaling
