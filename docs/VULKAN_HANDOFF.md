@@ -76,6 +76,9 @@ Build fixes made during this milestone:
 - `VulkanRayTraceTest`: PASS, 0 validation errors. Covers `cVulkanBvh` (builder + CPU reference),
   the software traversal compute shader and the hardware ray-query path (`cVulkanAccelStructure`)
   on the same scene and rays.
+- `VulkanGiTest`: PASS, 0 validation errors. Covers the M3a GI passes: probe update (software BVH
+  and hardware ray query agree on a floor + point light scene, lit probes above the floor, dark
+  below) and the screen-space gather into an RGBA8 accumulation image.
 - `VulkanShaderTranslatorTest`: 114/127 compile (it still exits with 0, read the count). The 13 are preprocessor
   variants of game shaders that reference undeclared local variables. The test enables defines one at a
   time, so a variant that lacks a required base define (for example `deferred_light_frag.glsl`
@@ -113,10 +116,14 @@ BVH builder, software traversal compute shader and hardware ray-query accelerati
 tested against a CPU reference. M2b is in: `cRendererDeferred::BuildLightingGeometry` collects the
 visible static submesh triangles of the world (static container, world-transformed) once per world
 change and `cVulkanLighting::SetStaticGeometry` builds/uploads the BVH nodes and triangles and the
-acceleration structures; it logs `Lighting static geometry: ...` on map load. Dynamic objects and
-translucent materials are not in the BVH yet. Next is M3: radiance cascade passes and the
-screen-space gather. Gameplay lighting and the sanity system must stay untouched (see the lighting
-plan).
+acceleration structures; it logs `Lighting static geometry: ...` on map load. M3a is in: after direct
+light accumulation `cVulkanLighting::RenderFrame` ends dynamic rendering, updates a camera-centered
+world-space irradiance probe grid (SH L1, hardware ray query when available else software BVH),
+then gathers the probe field into the accumulation RGBA8 buffer in compute. It needs the 32-bit
+RGBA G-buffer/accumulation buffers (the default) and logs `Lighting GI compute ready: ...` at
+startup. Dynamic objects and translucent materials are not in the BVH yet, and box/directional
+lights are not in the GI bounce. Gameplay lighting and the sanity system must stay untouched (see
+the lighting plan).
 
 ## Known gaps and risks
 

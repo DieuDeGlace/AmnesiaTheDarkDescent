@@ -26,12 +26,14 @@
 #include "impl/vulkan/VulkanDevice.h"
 #include "impl/vulkan/VulkanBvh.h"
 #include "impl/vulkan/VulkanRayTracing.h"
+#include "impl/vulkan/VulkanCompute.h"
 
 namespace hpl {
 
 	//-----------------------------------------
 
 	class cVulkanDevice;
+	class cLowLevelGraphicsVulkan;
 
 	//-----------------------------------------
 
@@ -46,6 +48,12 @@ namespace hpl {
 		~cVulkanLighting();
 
 		bool Init(cVulkanDevice *apDevice);
+
+		/**
+		 * Creates the GI compute pipelines (shader compiler on the low level graphics). Optional:
+		 * without it RenderFrame stays a no-op.
+		 */
+		bool InitCompute(cLowLevelGraphicsVulkan *apGfx);
 		void Destroy();
 
 		/////////////// iLighting ///////////////
@@ -64,6 +72,13 @@ namespace hpl {
 
 		static const int klMaxLights = 1024;
 
+		//World-space irradiance probe grid (SH L1), centered on the camera cell
+		static const int klProbeGridX = 12;
+		static const int klProbeGridY = 8;
+		static const int klProbeGridZ = 12;
+		static const int klProbeCount = klProbeGridX * klProbeGridY * klProbeGridZ;
+		static const float kfProbeSpacing;
+
 		int GetLightCount(){ return mlLightCount; }
 		int GetFrameIndex(){ return mlFrameIndex; }
 		bool HasGBuffer(){ return mbHasGBuffer; }
@@ -80,6 +95,8 @@ namespace hpl {
 		VkBuffer GetStaticNodeBuffer(){ return mVNodeBuffer; }
 		VkBuffer GetStaticTriangleBuffer(){ return mVTriangleBuffer; }
 		VkAccelerationStructureKHR GetAccelHandle(){ return mAccelStructure.GetHandle(); }
+		VkBuffer GetProbeBuffer(){ return mVProbeBuffer; }
+		bool IsGiReady(){ return mbComputeReady; }
 
 	private:
 		cVulkanDevice *mpDevice;
@@ -97,7 +114,19 @@ namespace hpl {
 		void *mpVNodeAlloc;
 		VkBuffer mVTriangleBuffer;
 		void *mpVTriangleAlloc;
+		VkDeviceSize mlNodeBytes;
+		VkDeviceSize mlTriangleBytes;
 		cVulkanAccelStructure mAccelStructure;
+
+		cLowLevelGraphicsVulkan *mpGfx;
+		cVulkanCompute mProbeSoftware;
+		cVulkanCompute mProbeHardware;
+		cVulkanCompute mGather;
+		bool mbComputeReady;
+		bool mbHardwareProbeReady;
+		bool mbGiFormatWarned;
+		VkBuffer mVProbeBuffer;
+		void *mpProbeAlloc;
 
 		int mlFrameIndex;
 		int mlLightCount;

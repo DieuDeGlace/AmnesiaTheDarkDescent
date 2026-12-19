@@ -528,7 +528,13 @@ namespace hpl {
 		CreateDummyTextures();
 
 		if(mLighting.Init(&mDevice)==false)
+		{
 			Warning("Could not initialize the Vulkan lighting buffers, lighting stays on the base deferred path.\n");
+		}
+		else if(mLighting.InitCompute(this)==false)
+		{
+			Warning("Could not initialize the Vulkan lighting compute pipelines, lighting stays on the base deferred path.\n");
+		}
 
 		Log("  Vulkan device: %s\n", props.deviceName);
 		Log("  Vulkan API: %d.%d.%d, driver %u\n", VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),

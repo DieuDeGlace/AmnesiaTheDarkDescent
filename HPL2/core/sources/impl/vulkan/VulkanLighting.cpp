@@ -19,17 +19,24 @@
 
 #include "impl/vulkan/VulkanLighting.h"
 
+#include "impl/vulkan/LowLevelGraphicsVulkan.h"
+#include "impl/vulkan/VulkanTexture.h"
+#include "impl/vulkan/VulkanLightingShaders.h"
+
 #include "graphics/Texture.h"
 #include "graphics/FrameBuffer.h"
 #include "system/LowLevelSystem.h"
 
+#include <math.h>
 #include <string.h>
 #include <vector>
 
 namespace hpl {
 
+	const float cVulkanLighting::kfProbeSpacing = 1.5f;
+
 	//////////////////////////////////////////////////////////////////////////
-	// GPU FRAME LAYOUT
+	// GPU LAYOUTS
 	//////////////////////////////////////////////////////////////////////////
 
 	//-----------------------------------------------------------------------
@@ -45,6 +52,29 @@ namespace hpl {
 		int mlScreenHeight;
 		int mlLightCount;
 		int mlPadding[3];
+		float mvInvView[16];
+		float mvCameraPos[4];
+	};
+
+	//One irradiance probe: SH L1 coefficients, 64 bytes.
+	class cLightingProbe
+	{
+	public:
+		float mvC0[4];
+		float mvC1X[4];
+		float mvC1Y[4];
+		float mvC1Z[4];
+	};
+
+	//Push constants shared by the probe update and gather shaders.
+	class cLightingGiPush
+	{
+	public:
+		int mvBaseCell[4];
+		float mfSpacing;
+		float mfDimX;
+		float mfDimY;
+		float mfDimZ;
 	};
 
 	//-----------------------------------------------------------------------
@@ -57,7 +87,12 @@ namespace hpl {
 
 	cVulkanLighting::cVulkanLighting()
 		: mpDevice(NULL),
-		  mlFrameIndex(0),
+		  mlNodeBytes(0),
+		  mlTriangleBytes(0),
+		  mpGfx(NULL),
+		  mbComputeReady(false),
+		  mbHardwareProbeReady(false),
+		  mbGiFormatWarned(false),
 		  mlLightCount(0),
 		  mbInitialized(false),
 		  mbHasGBuffer(false),
@@ -69,6 +104,8 @@ namespace hpl {
 		mpVNodeAlloc = NULL;
 		mVTriangleBuffer = VK_NULL_HANDLE;
 		mpVTriangleAlloc = NULL;
+		mVProbeBuffer = VK_NULL_HANDLE;
+		mpProbeAlloc = NULL;
 		for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
 		{
 			mvLightBuffer[i] = VK_NULL_HANDLE;
@@ -116,7 +153,78 @@ namespace hpl {
 			}
 		}
 
+		if(mpDevice->CreateDeviceBuffer(sizeof(cLightingProbe) * klProbeCount, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+										&mVProbeBuffer, &mpProbeAlloc)==false)
+		{
+			Destroy();
+			return false;
+		}
+
 		mbInitialized = true;
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanLighting::InitCompute(cLowLevelGraphicsVulkan *apGfx)
+	{
+		if(mbComputeReady) return true;
+		if(apGfx==NULL || mpDevice==NULL) return false;
+		mpGfx = apGfx;
+		cVulkanShaderCompiler *pCompiler = apGfx->GetShaderCompiler();
+		if(pCompiler==NULL) return false;
+
+		///////////////
+		// Probe update (software BVH)
+		cVulkanComputeBinding softwareBindings[5] = {
+			cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+			cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+			cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+			cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+			cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+		};
+		if(mProbeSoftware.Create(mpDevice, pCompiler, gpLightingProbeSoftware, "LightingProbeSoftware", softwareBindings, 5, sizeof(cLightingGiPush))==false)
+		{
+			Error("Could not create the lighting GI probe compute pipeline\n");
+			return false;
+		}
+
+		///////////////
+		// Screen gather
+		cVulkanComputeBinding gatherBindings[6] = {
+			cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+			cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+			cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+			cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+			cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+			cVulkanComputeBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+		};
+		if(mGather.Create(mpDevice, pCompiler, gpLightingGather, "LightingGather", gatherBindings, 6, sizeof(cLightingGiPush))==false)
+		{
+			Error("Could not create the lighting GI gather compute pipeline\n");
+			mProbeSoftware.Destroy();
+			return false;
+		}
+
+		///////////////
+		// Probe update (hardware ray query), optional. The acceleration structure comes with the static geometry.
+		if(mpDevice->GetRayQuerySupported())
+		{
+			cVulkanComputeBinding hardwareBindings[5] = {
+				cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+				cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+				cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+				cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
+				cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+			};
+			if(mProbeHardware.Create(mpDevice, pCompiler, gpLightingProbeHardware, "LightingProbeHardware", hardwareBindings, 5, sizeof(cLightingGiPush)))
+				mbHardwareProbeReady = true;
+			else
+				Warning("Could not create the hardware ray query probe pipeline, using software traversal\n");
+		}
+
+		mbComputeReady = true;
+		Log(" Lighting GI compute ready: software probe + gather%s\n", mbHardwareProbeReady ? ", hardware ray query probe" : "");
 		return true;
 	}
 
@@ -124,15 +232,26 @@ namespace hpl {
 
 	void cVulkanLighting::Destroy()
 	{
+		mProbeSoftware.Destroy();
+		mProbeHardware.Destroy();
+		mGather.Destroy();
+		mbComputeReady = false;
+		mbHardwareProbeReady = false;
+		mpGfx = NULL;
 		mAccelStructure.Destroy();
 		if(mpDevice)
 		{
 			if(mVNodeBuffer) mpDevice->DestroyBuffer(mVNodeBuffer, mpVNodeAlloc);
 			if(mVTriangleBuffer) mpDevice->DestroyBuffer(mVTriangleBuffer, mpVTriangleAlloc);
+			if(mVProbeBuffer) mpDevice->DestroyBuffer(mVProbeBuffer, mpProbeAlloc);
 			mVNodeBuffer = VK_NULL_HANDLE;
 			mpVNodeAlloc = NULL;
 			mVTriangleBuffer = VK_NULL_HANDLE;
 			mpVTriangleAlloc = NULL;
+			mVProbeBuffer = VK_NULL_HANDLE;
+			mpProbeAlloc = NULL;
+			mlNodeBytes = 0;
+			mlTriangleBytes = 0;
 			for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
 			{
 				if(mvLightBuffer[i]) mpDevice->DestroyBuffer(mvLightBuffer[i], mvpLightAlloc[i]);
@@ -168,6 +287,8 @@ namespace hpl {
 		mpVNodeAlloc = NULL;
 		mVTriangleBuffer = VK_NULL_HANDLE;
 		mpVTriangleAlloc = NULL;
+		mlNodeBytes = 0;
+		mlTriangleBytes = 0;
 		mStaticBvh.Clear();
 
 		if(apTriangles==NULL || alTriangleCount<=0) return;
@@ -220,11 +341,15 @@ namespace hpl {
 			return;
 		}
 		memcpy(pTriangleData, mStaticBvh.GetTriangles(), (size_t)lTriangleBytes);
+		mlNodeBytes = lNodeBytes;
+		mlTriangleBytes = lTriangleBytes;
 
 		bool bHardware = false;
 		if(mpDevice->GetRayQuerySupported())
 		{
-			bHardware = mAccelStructure.Create(mpDevice, &vTriangles[0], alTriangleCount);
+			//Build from the BVH-reordered triangles so the ray query primitive index matches the
+			//triangle storage buffer (the probe shader reads hit normals from it).
+			bHardware = mAccelStructure.Create(mpDevice, mStaticBvh.GetTriangles(), lTriangleCount);
 			if(bHardware==false) Warning("Could not build the lighting acceleration structures, using software traversal\n");
 		}
 
@@ -283,6 +408,8 @@ namespace hpl {
 		pFrame->mlPadding[0] = 0;
 		pFrame->mlPadding[1] = 0;
 		pFrame->mlPadding[2] = 0;
+		memcpy(pFrame->mvInvView, aFrame.mvInvView, sizeof(pFrame->mvInvView));
+		memcpy(pFrame->mvCameraPos, aFrame.mvCameraPos, sizeof(pFrame->mvCameraPos));
 
 		for(int i=0; i<4; ++i) mpGBufferTextures[i] = apGBufferTextures ? apGBufferTextures[i] : NULL;
 		mpGBufferFrameBuffer = apGBufferFrameBuffer;
@@ -295,9 +422,166 @@ namespace hpl {
 	void cVulkanLighting::RenderFrame()
 	{
 		if(mbInitialized==false || mbHasGBuffer==false) return;
-
-		//M3 attaches the cascade passes here, after direct light accumulation.
 		mbFrameRendered = true;
+
+		if(mpGfx==NULL || mbComputeReady==false) return;
+		if(mStaticBvh.GetTriangleCount()==0 || mVNodeBuffer==VK_NULL_HANDLE || mVTriangleBuffer==VK_NULL_HANDLE) return;
+		if(mVProbeBuffer==VK_NULL_HANDLE || mpAccumBuffer==NULL) return;
+		if(mvpFrameData[mlFrameIndex]==NULL) return;
+
+		////////////////////////////
+		// G-buffer and accumulation storage views
+		if(mpGBufferTextures[0]==NULL || mpGBufferTextures[1]==NULL || mpGBufferTextures[2]==NULL) return;
+		cVulkanTexture *pDiffuse = const_cast<cVulkanTexture*>(static_cast<const cVulkanTexture*>(mpGBufferTextures[0]));
+		cVulkanTexture *pNormal = const_cast<cVulkanTexture*>(static_cast<const cVulkanTexture*>(mpGBufferTextures[1]));
+		cVulkanTexture *pDepth = const_cast<cVulkanTexture*>(static_cast<const cVulkanTexture*>(mpGBufferTextures[2]));
+		iFrameBufferAttachment *pAccumAttach = mpAccumBuffer->GetColorBuffer(0);
+		if(pAccumAttach==NULL) return;
+		cVulkanTexture *pAccum = static_cast<cVulkanTexture*>(pAccumAttach->ToTexture());
+		if(pAccum==NULL) return;
+
+		if(pDiffuse->GetVulkanFormat()!=VK_FORMAT_R8G8B8A8_UNORM || pNormal->GetVulkanFormat()!=VK_FORMAT_R8G8B8A8_UNORM ||
+			pDepth->GetVulkanFormat()!=VK_FORMAT_R8G8B8A8_UNORM || pAccum->GetVulkanFormat()!=VK_FORMAT_R8G8B8A8_UNORM)
+		{
+			if(mbGiFormatWarned==false)
+			{
+				Warning("Lighting GI needs the 32 bit RGBA G-buffer and accumulation buffer, skipped\n");
+				mbGiFormatWarned = true;
+			}
+			return;
+		}
+
+		VkImageView diffuseView = pDiffuse->GetAttachmentView(0,0);
+		VkImageView normalView = pNormal->GetAttachmentView(0,0);
+		VkImageView depthView = pDepth->GetAttachmentView(0,0);
+		VkImageView accumView = pAccum->GetAttachmentView(0,0);
+		if(diffuseView==VK_NULL_HANDLE || normalView==VK_NULL_HANDLE || depthView==VK_NULL_HANDLE || accumView==VK_NULL_HANDLE) return;
+
+		////////////////////////////
+		// Probe grid centered on the camera cell (world aligned)
+		cLightingGpuFrame *pFrame = (cLightingGpuFrame*)mvpFrameData[mlFrameIndex];
+		cLightingGiPush push;
+		push.mvBaseCell[0] = (int)floorf(pFrame->mvCameraPos[0] / kfProbeSpacing) - klProbeGridX / 2;
+		push.mvBaseCell[1] = (int)floorf(pFrame->mvCameraPos[1] / kfProbeSpacing) - klProbeGridY / 2;
+		push.mvBaseCell[2] = (int)floorf(pFrame->mvCameraPos[2] / kfProbeSpacing) - klProbeGridZ / 2;
+		push.mvBaseCell[3] = 0;
+		push.mfSpacing = kfProbeSpacing;
+		push.mfDimX = (float)klProbeGridX;
+		push.mfDimY = (float)klProbeGridY;
+		push.mfDimZ = (float)klProbeGridZ;
+
+		////////////////////////////
+		// Compute is only allowed outside dynamic rendering. Direct light accumulation is done.
+		mpGfx->EndRendering();
+		VkCommandBuffer cmd = mpGfx->GetCommandBuffer();
+
+		VkDescriptorBufferInfo lightInfo = {};
+		lightInfo.buffer = mvLightBuffer[mlFrameIndex];
+		lightInfo.offset = 0;
+		lightInfo.range = sizeof(cLightingLight) * klMaxLights;
+
+		VkDescriptorBufferInfo frameInfo = {};
+		frameInfo.buffer = mvFrameBuffer[mlFrameIndex];
+		frameInfo.offset = 0;
+		frameInfo.range = sizeof(cLightingGpuFrame);
+
+		VkDescriptorBufferInfo nodeInfo = {};
+		nodeInfo.buffer = mVNodeBuffer;
+		nodeInfo.offset = 0;
+		nodeInfo.range = mlNodeBytes;
+
+		VkDescriptorBufferInfo triInfo = {};
+		triInfo.buffer = mVTriangleBuffer;
+		triInfo.offset = 0;
+		triInfo.range = mlTriangleBytes;
+
+		VkDescriptorBufferInfo probeInfo = {};
+		probeInfo.buffer = mVProbeBuffer;
+		probeInfo.offset = 0;
+		probeInfo.range = sizeof(cLightingProbe) * klProbeCount;
+
+		////////////////////////////
+		// Probe update: hardware ray query when the acceleration structure is there, else software BVH
+		unsigned int lProbeGroups = (unsigned int)((klProbeCount + 63) / 64);
+		bool bHardwareProbe = false;
+		VkAccelerationStructureKHR tlas = mAccelStructure.GetHandle();
+		if(mbHardwareProbeReady && tlas!=VK_NULL_HANDLE)
+		{
+			VkAccelerationStructureKHR tlasLocal = tlas;
+			VkWriteDescriptorSetAccelerationStructureKHR asWrite = {};
+			asWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+			asWrite.accelerationStructureCount = 1;
+			asWrite.pAccelerationStructures = &tlasLocal;
+
+			VkDescriptorBufferInfo hwInfos[5] = { lightInfo, frameInfo, triInfo, triInfo, probeInfo };
+			VkWriteDescriptorSet writes[5] = {};
+			for(int i=0; i<5; ++i)
+			{
+				writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+				writes[i].dstBinding = (unsigned int)i;
+				writes[i].descriptorCount = 1;
+			}
+			writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+			writes[0].pBufferInfo = &hwInfos[0];
+			writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+			writes[1].pBufferInfo = &hwInfos[1];
+			writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+			writes[2].pBufferInfo = &hwInfos[2];
+			writes[3].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+			writes[3].pNext = &asWrite;
+			writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+			writes[4].pBufferInfo = &hwInfos[4];
+
+			bHardwareProbe = mProbeHardware.Dispatch(cmd, writes, 5, &push, sizeof(push), lProbeGroups, 1, 1);
+		}
+		if(bHardwareProbe==false)
+		{
+			VkDescriptorBufferInfo swInfos[5] = { lightInfo, frameInfo, nodeInfo, triInfo, probeInfo };
+			mProbeSoftware.DispatchBuffers(cmd, swInfos, 5, &push, sizeof(push), lProbeGroups, 1, 1);
+		}
+
+		//Probe writes must be visible to the gather
+		cVulkanDevice::AddFullBarrier(cmd);
+
+		////////////////////////////
+		// Screen-space gather into the accumulated direct lighting
+		VkDescriptorImageInfo imageInfos[4] = {};
+		imageInfos[0].imageView = diffuseView;
+		imageInfos[0].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+		imageInfos[1].imageView = normalView;
+		imageInfos[1].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+		imageInfos[2].imageView = depthView;
+		imageInfos[2].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+		imageInfos[3].imageView = accumView;
+		imageInfos[3].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+		VkDescriptorBufferInfo gatherBufs[2] = { frameInfo, probeInfo };
+		VkWriteDescriptorSet gathers[6] = {};
+		for(int i=0; i<6; ++i)
+		{
+			gathers[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			gathers[i].dstBinding = (unsigned int)i;
+			gathers[i].descriptorCount = 1;
+		}
+		gathers[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		gathers[0].pBufferInfo = &gatherBufs[0];
+		gathers[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		gathers[1].pBufferInfo = &gatherBufs[1];
+		for(int i=0; i<4; ++i)
+		{
+			gathers[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+			gathers[2 + i].pImageInfo = &imageInfos[i];
+		}
+
+		int lWidth = pFrame->mlScreenWidth;
+		int lHeight = pFrame->mlScreenHeight;
+		if(lWidth <= 0 || lHeight <= 0) return;
+		unsigned int lGroupsX = (unsigned int)((lWidth + 7) / 8);
+		unsigned int lGroupsY = (unsigned int)((lHeight + 7) / 8);
+		mGather.Dispatch(cmd, gathers, 6, &push, sizeof(push), lGroupsX, lGroupsY, 1);
+
+		//Gather writes must be visible to the later graphics passes reading the accumulation buffer
+		mpGfx->FullBarrier();
 	}
 
 	//-----------------------------------------------------------------------

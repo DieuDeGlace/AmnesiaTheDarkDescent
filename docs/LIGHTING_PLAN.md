@@ -80,7 +80,15 @@ separate ray-traced value, which is where its sanity behaviour diverges. We do n
 - [x] **M2b** collect static scene render meshes from the world into the BVH and upload the nodes,
       triangles and acceleration structure from `cVulkanLighting` (`BuildLightingGeometry` in
       `cRendererDeferred` walks the static container once per world; dynamic objects still to come)
-- [ ] **M3** radiance cascade passes + a-trous + screen-space gather for indirect diffuse
+- [x] **M3a** world-space GI passes: irradiance probe grid (SH L1, 12x8x12 probes, 1.5 m spacing,
+      8 rays per probe) updated by the software BVH or hardware ray query (both from the same
+      triangle/normal buffer), bounced radiance shaded analytically from the point/spot light
+      packets, and a screen-space gather of the probe field added into the deferred accumulation
+      RGBA8 buffer. Covered by `VulkanGiTest` (software/hardware probe update agreement and
+      gather math on synthetic G-buffer images)
+- [ ] **M3b** temporal amortization and quality presets, dynamic objects in the BVH/TLAS,
+      per-triangle material albedo in the BVH, box/directional lights in the GI, tuning
+      (grid size/spacing, ray count, GI intensity)
 - [ ] **M4** optional ray-traced shadows, quality presets, auto-performance scaling
 
 ## Tests
@@ -90,6 +98,10 @@ separate ray-traced value, which is where its sanity behaviour diverges. We do n
 - `VulkanRayTraceTest` builds a test scene BVH, checks a CPU reference trace, then runs the
   software traversal compute shader and (when supported) a hardware ray query compute shader on
   the same rays and compares both against the CPU reference.
+- `VulkanGiTest` runs the probe update on a floor + point light scene through the software BVH
+  and hardware ray query (checking bounce, color and occlusion below the floor, and that both
+  agree), then runs the gather on synthetic RGBA8 G-buffer images and checks the indirect
+  addition and that pixels outside the probe grid are untouched.
 - Existing Vulkan tests (`VulkanDeviceTest`, `VulkanSwapChainTest`, `VulkanRenderTest`,
   `VulkanShaderTranslatorTest`) must keep passing with the ray-query feature/extension chain
   enabled.

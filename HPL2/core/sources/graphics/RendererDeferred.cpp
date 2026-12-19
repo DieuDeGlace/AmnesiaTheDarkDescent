@@ -930,15 +930,22 @@ namespace hpl {
 		if(pLighting && mpCurrentSettings->mbIsReflection==false)
 		{
 			cLightingFrame lightingFrame;
+			cMatrixf mtxInvView = cMath::MatrixInverse(mpCurrentFrustum->GetViewMatrix());
 			for(int i=0; i<16; ++i)
 			{
 				lightingFrame.mvView[i] = mpCurrentFrustum->GetViewMatrix().v[i];
 				lightingFrame.mvProjection[i] = mpCurrentFrustum->GetProjectionMatrix().v[i];
+				lightingFrame.mvInvView[i] = mtxInvView.v[i];
 			}
 			lightingFrame.mfNearPlane = mpCurrentFrustum->GetNearPlane();
 			lightingFrame.mfFarPlane = mpCurrentFrustum->GetFarPlane();
 			lightingFrame.mlScreenWidth = mvRenderTargetSize.x;
 			lightingFrame.mlScreenHeight = mvRenderTargetSize.y;
+			cVector3f vCamPos = mpCurrentFrustum->GetOrigin();
+			lightingFrame.mvCameraPos[0] = vCamPos.x;
+			lightingFrame.mvCameraPos[1] = vCamPos.y;
+			lightingFrame.mvCameraPos[2] = vCamPos.z;
+			lightingFrame.mvCameraPos[3] = 1.0f;
 
 			const iTexture *pGBufferTextures[4] = {
 				GetBufferTexture(0), GetBufferTexture(1), GetBufferTexture(2), GetBufferTexture(3)

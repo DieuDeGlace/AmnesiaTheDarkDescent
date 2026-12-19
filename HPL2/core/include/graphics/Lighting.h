@@ -81,6 +81,8 @@ namespace hpl {
 		float mfFarPlane;
 		int mlScreenWidth;
 		int mlScreenHeight;
+		float mvInvView[16];	//row major inverse view, as cMatrixf
+		float mvCameraPos[4];	//xyz world camera position
 	};
 
 	//-----------------------------------------

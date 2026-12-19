@@ -843,6 +843,16 @@ namespace hpl {
 		{
 			imageInfo.usage |= info.mbDepth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 			if(mType == eTextureType_3D) imageInfo.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
+
+			//Color render targets are also storage images where the format allows it (lighting passes read
+			//the G-buffer and add to the accumulation buffer from compute shaders).
+			if(info.mbDepth==false)
+			{
+				VkFormatProperties storageProps;
+				vkGetPhysicalDeviceFormatProperties(pDevice->GetPhysicalDevice(), info.mFormat, &storageProps);
+				if(storageProps.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)
+					imageInfo.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+			}
 		}
 		//Copying the frame buffer into a texture needs nothing extra (transfer dst is always on)
 
