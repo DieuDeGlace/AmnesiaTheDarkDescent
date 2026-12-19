@@ -86,9 +86,16 @@ separate ray-traced value, which is where its sanity behaviour diverges. We do n
       packets, and a screen-space gather of the probe field added into the deferred accumulation
       RGBA8 buffer. Covered by `VulkanGiTest` (software/hardware probe update agreement and
       gather math on synthetic G-buffer images)
-- [ ] **M3b** temporal amortization and quality presets, dynamic objects in the BVH/TLAS,
-      per-triangle material albedo in the BVH, box/directional lights in the GI, tuning
-      (grid size/spacing, ray count, GI intensity)
+- [x] **M3b (part 1)** bounce-point shadow rays (up to the two strongest shadow-casting lights
+      per hit), box lights inside their volume, amortized probe updates (slice per frame, full
+      refresh when the world/grid origin changes), quality presets via
+      `HPL_LIGHTING_QUALITY=low|medium|high` (grid dims, rays per probe, update stride) and
+      per-triangle albedo from the average material diffuse texture color (`GetAverageColor` on
+      textures; stored in the spare w components of the BVH triangle vertices)
+- [ ] **M3b (part 2)** dynamic objects in the BVH/TLAS, more accurate material albedo, tuning
+      after in-game testing (grid size/spacing, ray count, GI intensity)
+- Quality presets: Low = 10x6x10 grid, 4 rays, update 1/8 per frame; Medium (default) =
+      12x8x12, 8 rays, update 1/4; High = 16x10x16, 16 rays, update 1/2.
 - [ ] **M4** optional ray-traced shadows, quality presets, auto-performance scaling
 
 ## Tests

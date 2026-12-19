@@ -71,6 +71,10 @@ public:
 	float mfDimX;
 	float mfDimY;
 	float mfDimZ;
+	float mfRayCount;
+	float mfUpdateStride;
+	float mfUpdateOffset;
+	float mfGiIntensity;
 };
 
 class cTestFrame
@@ -94,9 +98,9 @@ static cVulkanBvhTriangle MakeTri(float x0,float y0,float z0, float x1,float y1,
 {
 	cVulkanBvhTriangle t;
 	memset(&t, 0, sizeof(t));
-	t.mvP0[0]=x0; t.mvP0[1]=y0; t.mvP0[2]=z0;
-	t.mvP1[0]=x1; t.mvP1[1]=y1; t.mvP1[2]=z1;
-	t.mvP2[0]=x2; t.mvP2[1]=y2; t.mvP2[2]=z2;
+	t.mvP0[0]=x0; t.mvP0[1]=y0; t.mvP0[2]=z0; t.mvP0[3]=0.8f;
+	t.mvP1[0]=x1; t.mvP1[1]=y1; t.mvP1[2]=z1; t.mvP1[3]=0.8f;
+	t.mvP2[0]=x2; t.mvP2[1]=y2; t.mvP2[2]=z2; t.mvP2[3]=0.8f;
 	return t;
 }
 
@@ -251,6 +255,10 @@ int main(int argc, char *argv[])
 	push.mfDimX = (float)klGridX;
 	push.mfDimY = (float)klGridY;
 	push.mfDimZ = (float)klGridZ;
+	push.mfRayCount = 8.0f;
+	push.mfUpdateStride = 1.0f;
+	push.mfUpdateOffset = 0.0f;
+	push.mfGiIntensity = 1.0f;
 
 	////////////////////////////
 	// Software probe update

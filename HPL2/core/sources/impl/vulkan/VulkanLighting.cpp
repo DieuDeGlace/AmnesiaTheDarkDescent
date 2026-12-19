@@ -28,6 +28,7 @@
 #include "system/LowLevelSystem.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include <vector>
 
@@ -70,11 +71,15 @@ namespace hpl {
 	class cLightingGiPush
 	{
 	public:
-		int mvBaseCell[4];
-		float mfSpacing;
+		int mvBaseCell[4];			//grid base cell (xyz)
+		float mfSpacing;			//probe spacing
 		float mfDimX;
 		float mfDimY;
 		float mfDimZ;
+		float mfRayCount;			//rays per probe
+		float mfUpdateStride;		//probe update amortization: update probes where index % stride == offset
+		float mfUpdateOffset;
+		float mfGiIntensity;		//indirect intensity multiplier (gather)
 	};
 
 	//-----------------------------------------------------------------------
@@ -93,6 +98,14 @@ namespace hpl {
 		  mbComputeReady(false),
 		  mbHardwareProbeReady(false),
 		  mbGiFormatWarned(false),
+		  mlProbeDimX(12),
+		  mlProbeDimY(8),
+		  mlProbeDimZ(12),
+		  mlProbeRays(8),
+		  mlProbeUpdateStride(4),
+		  mlProbeUpdateOffset(0),
+		  mbHasPrevBaseCell(false),
+		  mbForceFullProbeUpdate(true),
 		  mlLightCount(0),
 		  mbInitialized(false),
 		  mbHasGBuffer(false),
@@ -106,6 +119,9 @@ namespace hpl {
 		mpVTriangleAlloc = NULL;
 		mVProbeBuffer = VK_NULL_HANDLE;
 		mpProbeAlloc = NULL;
+		mlPrevBaseCell[0] = 0;
+		mlPrevBaseCell[1] = 0;
+		mlPrevBaseCell[2] = 0;
 		for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
 		{
 			mvLightBuffer[i] = VK_NULL_HANDLE;
@@ -223,8 +239,41 @@ namespace hpl {
 				Warning("Could not create the hardware ray query probe pipeline, using software traversal\n");
 		}
 
+		////////////////////////////////
+		// Quality preset via HPL_LIGHTING_QUALITY=low|medium|high (default medium)
+		const char *pQuality = getenv("HPL_LIGHTING_QUALITY");
+		int lQuality = 1;
+		if(pQuality)
+		{
+			if(strcmp(pQuality,"low")==0 || strcmp(pQuality,"0")==0) lQuality = 0;
+			else if(strcmp(pQuality,"high")==0 || strcmp(pQuality,"2")==0) lQuality = 2;
+		}
+		if(lQuality==0)
+		{
+			mlProbeDimX = 10; mlProbeDimY = 6; mlProbeDimZ = 10;
+			mlProbeRays = 4;
+			mlProbeUpdateStride = 8;
+		}
+		else if(lQuality==2)
+		{
+			mlProbeDimX = 16; mlProbeDimY = 10; mlProbeDimZ = 16;
+			mlProbeRays = 16;
+			mlProbeUpdateStride = 2;
+		}
+		else
+		{
+			mlProbeDimX = 12; mlProbeDimY = 8; mlProbeDimZ = 12;
+			mlProbeRays = 8;
+			mlProbeUpdateStride = 4;
+		}
+		mlProbeUpdateOffset = 0;
+		mbHasPrevBaseCell = false;
+		mbForceFullProbeUpdate = true;
+
 		mbComputeReady = true;
-		Log(" Lighting GI compute ready: software probe + gather%s\n", mbHardwareProbeReady ? ", hardware ray query probe" : "");
+		Log(" Lighting GI compute ready: software probe + gather%s (grid %dx%dx%d, %d rays, update 1/%d)\n",
+			mbHardwareProbeReady ? ", hardware ray query probe" : "",
+			mlProbeDimX, mlProbeDimY, mlProbeDimZ, mlProbeRays, mlProbeUpdateStride);
 		return true;
 	}
 
@@ -290,6 +339,8 @@ namespace hpl {
 		mlNodeBytes = 0;
 		mlTriangleBytes = 0;
 		mStaticBvh.Clear();
+		mbHasPrevBaseCell = false;
+		mbForceFullProbeUpdate = true;
 
 		if(apTriangles==NULL || alTriangleCount<=0) return;
 
@@ -306,6 +357,10 @@ namespace hpl {
 				dst.mvP1[a] = src.mvP1[a];
 				dst.mvP2[a] = src.mvP2[a];
 			}
+			//Store the per-triangle albedo in the unused w components of the padded vertices
+			dst.mvP0[3] = src.mvAlbedo[0];
+			dst.mvP1[3] = src.mvAlbedo[1];
+			dst.mvP2[3] = src.mvAlbedo[2];
 		}
 
 		if(mStaticBvh.Build(&vTriangles[0], alTriangleCount)==false)
@@ -460,15 +515,47 @@ namespace hpl {
 		////////////////////////////
 		// Probe grid centered on the camera cell (world aligned)
 		cLightingGpuFrame *pFrame = (cLightingGpuFrame*)mvpFrameData[mlFrameIndex];
+		int lBaseX = (int)floorf(pFrame->mvCameraPos[0] / kfProbeSpacing) - mlProbeDimX / 2;
+		int lBaseY = (int)floorf(pFrame->mvCameraPos[1] / kfProbeSpacing) - mlProbeDimY / 2;
+		int lBaseZ = (int)floorf(pFrame->mvCameraPos[2] / kfProbeSpacing) - mlProbeDimZ / 2;
+
+		//Amortized probe updates: refresh a slice of the probes each frame. When the world or the
+		//grid origin changes (grid is world aligned) refresh everything so no stale probes remain.
+		int lUpdateStride;
+		int lUpdateOffset;
+		bool bFullUpdate = mbForceFullProbeUpdate || mbHasPrevBaseCell==false ||
+							mlPrevBaseCell[0]!=lBaseX || mlPrevBaseCell[1]!=lBaseY || mlPrevBaseCell[2]!=lBaseZ;
+		if(bFullUpdate)
+		{
+			lUpdateStride = 1;
+			lUpdateOffset = 0;
+			mlProbeUpdateOffset = 0;
+			mlPrevBaseCell[0] = lBaseX;
+			mlPrevBaseCell[1] = lBaseY;
+			mlPrevBaseCell[2] = lBaseZ;
+			mbHasPrevBaseCell = true;
+			mbForceFullProbeUpdate = false;
+		}
+		else
+		{
+			lUpdateStride = mlProbeUpdateStride;
+			lUpdateOffset = mlProbeUpdateOffset;
+			mlProbeUpdateOffset = (mlProbeUpdateOffset + 1) % lUpdateStride;
+		}
+
 		cLightingGiPush push;
-		push.mvBaseCell[0] = (int)floorf(pFrame->mvCameraPos[0] / kfProbeSpacing) - klProbeGridX / 2;
-		push.mvBaseCell[1] = (int)floorf(pFrame->mvCameraPos[1] / kfProbeSpacing) - klProbeGridY / 2;
-		push.mvBaseCell[2] = (int)floorf(pFrame->mvCameraPos[2] / kfProbeSpacing) - klProbeGridZ / 2;
+		push.mvBaseCell[0] = lBaseX;
+		push.mvBaseCell[1] = lBaseY;
+		push.mvBaseCell[2] = lBaseZ;
 		push.mvBaseCell[3] = 0;
 		push.mfSpacing = kfProbeSpacing;
-		push.mfDimX = (float)klProbeGridX;
-		push.mfDimY = (float)klProbeGridY;
-		push.mfDimZ = (float)klProbeGridZ;
+		push.mfDimX = (float)mlProbeDimX;
+		push.mfDimY = (float)mlProbeDimY;
+		push.mfDimZ = (float)mlProbeDimZ;
+		push.mfRayCount = (float)mlProbeRays;
+		push.mfUpdateStride = (float)lUpdateStride;
+		push.mfUpdateOffset = (float)lUpdateOffset;
+		push.mfGiIntensity = 1.0f;
 
 		////////////////////////////
 		// Compute is only allowed outside dynamic rendering. Direct light accumulation is done.
@@ -502,7 +589,8 @@ namespace hpl {
 
 		////////////////////////////
 		// Probe update: hardware ray query when the acceleration structure is there, else software BVH
-		unsigned int lProbeGroups = (unsigned int)((klProbeCount + 63) / 64);
+		int lActiveProbes = mlProbeDimX * mlProbeDimY * mlProbeDimZ;
+		unsigned int lProbeGroups = (unsigned int)((lActiveProbes + 63) / 64);
 		bool bHardwareProbe = false;
 		VkAccelerationStructureKHR tlas = mAccelStructure.GetHandle();
 		if(mbHardwareProbeReady && tlas!=VK_NULL_HANDLE)

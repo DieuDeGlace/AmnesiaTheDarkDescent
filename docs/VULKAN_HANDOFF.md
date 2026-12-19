@@ -120,10 +120,13 @@ acceleration structures; it logs `Lighting static geometry: ...` on map load. M3
 light accumulation `cVulkanLighting::RenderFrame` ends dynamic rendering, updates a camera-centered
 world-space irradiance probe grid (SH L1, hardware ray query when available else software BVH),
 then gathers the probe field into the accumulation RGBA8 buffer in compute. It needs the 32-bit
-RGBA G-buffer/accumulation buffers (the default) and logs `Lighting GI compute ready: ...` at
-startup. Dynamic objects and translucent materials are not in the BVH yet, and box/directional
-lights are not in the GI bounce. Gameplay lighting and the sanity system must stay untouched (see
-the lighting plan).
+RGBA G-buffer/accumulation buffers (the default) and logs `Lighting GI compute ready: ... (grid ..,
+.. rays, update 1/..)` at startup. Bounce shading tests up to two strongest shadow-casting lights
+per hit, handles box lights inside their volume and uses per-triangle albedo from the average
+diffuse texture color. Probe updates are amortized (a slice per frame; full refresh when the world
+or grid origin changes); `HPL_LIGHTING_QUALITY=low|medium|high` selects the preset. Dynamic objects
+are not in the BVH yet. Gameplay lighting and the sanity system must stay untouched (see the
+lighting plan).
 
 ## Known gaps and risks
 

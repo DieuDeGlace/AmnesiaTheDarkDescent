@@ -135,6 +135,7 @@ namespace hpl {
 		eVulkanSamplerType GetSamplerType();
 		bool IsDepth(){ return mbDepth;}
 		VkFormat GetVulkanFormat(){ return mvImages.empty() ? VK_FORMAT_UNDEFINED : mvImages[0].mFormat;}
+		bool GetAverageColor(cColor &aColor);
 
 	private:
 		bool CreateFromBitmapToIndex(cBitmap* apBmp, int alIdx);
@@ -159,6 +160,8 @@ namespace hpl {
 		std::vector<cVulkanImage> mvImages;
 		bool mbContainsData;
 		bool mbDepth;
+		bool mbHasAverageColor;
+		float mvAverageColor[3];
 
 		float mfTimeCount;
 		float mfTimeDir;

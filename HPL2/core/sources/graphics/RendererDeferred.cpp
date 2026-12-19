@@ -1752,12 +1752,33 @@ namespace hpl {
 			int lStride = pVtxBuffer->GetElementNum(eVertexBufferElement_Position);
 			if(lStride<3) continue;
 
+			//Approximate surface albedo from the average diffuse texture color
+			cColor albedo(0.8f, 0.8f, 0.8f, 1.0f);
+			cMaterial *pMaterial = pObject->GetMaterial();
+			if(pMaterial)
+			{
+				iTexture *pDiffuse = pMaterial->GetTexture(eMaterialTexture_Diffuse);
+				if(pDiffuse)
+				{
+					cColor avgColor;
+					if(pDiffuse->GetAverageColor(avgColor))
+					{
+						albedo = cColor(cMath::Clamp(avgColor.r, 0.03f, 1.0f),
+										cMath::Clamp(avgColor.g, 0.03f, 1.0f),
+										cMath::Clamp(avgColor.b, 0.03f, 1.0f), 1.0f);
+					}
+				}
+			}
+
 			cMatrixf *pMtx = pObject->GetModelMatrix(NULL);
 			avTriangles.reserve(avTriangles.size() + (size_t)(lIndexNum/3));
 
 			for(int i=0; i+2<lIndexNum; i+=3)
 			{
 				cLightingTriangle tri;
+				tri.mvAlbedo[0] = albedo.r;
+				tri.mvAlbedo[1] = albedo.g;
+				tri.mvAlbedo[2] = albedo.b;
 				bool bValid = true;
 				for(int v=0; v<3; ++v)
 				{

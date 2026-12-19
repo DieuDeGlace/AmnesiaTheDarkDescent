@@ -151,8 +151,62 @@ namespace hpl {
 		mpGfx = static_cast<cLowLevelGraphicsVulkan*>(apLowLevelGraphics);
 		mbContainsData = false;
 		mbDepth = false;
+		mbHasAverageColor = false;
+		mvAverageColor[0] = 0.5f;
+		mvAverageColor[1] = 0.5f;
+		mvAverageColor[2] = 0.5f;
 		mfTimeCount = 0;
 		mfTimeDir = 1;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanTexture::GetAverageColor(cColor &aColor)
+	{
+		if(mbHasAverageColor==false) return false;
+		aColor = cColor(mvAverageColor[0], mvAverageColor[1], mvAverageColor[2], 1.0f);
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	static bool ComputeBitmapAverageColor(cBitmap *apBmp, float afOut[3])
+	{
+		if(apBmp==NULL) return false;
+		cBitmapData *pData = apBmp->GetData(0,0);
+		if(pData==NULL || pData->mpData==NULL) return false;
+
+		ePixelFormat format = apBmp->GetPixelFormat();
+		int lBpp = 0;
+		int lR = 0, lG = 1, lB = 2;
+		if(format == ePixelFormat_RGB)			{ lBpp = 3; }
+		else if(format == ePixelFormat_RGBA)	{ lBpp = 4; }
+		else if(format == ePixelFormat_BGR)		{ lBpp = 3; lR = 2; lB = 0; }
+		else if(format == ePixelFormat_BGRA)	{ lBpp = 4; lR = 2; lB = 0; }
+		else return false;
+
+		int lPixels = apBmp->GetWidth() * apBmp->GetHeight();
+		if(lPixels <= 0) return false;
+		int lStep = lPixels / 4096;
+		if(lStep < 1) lStep = 1;
+
+		double vSum[3] = { 0.0, 0.0, 0.0 };
+		int lCount = 0;
+		for(int i=0; i<lPixels; i+=lStep)
+		{
+			const unsigned char *pPix = pData->mpData + (size_t)i * (size_t)lBpp;
+			if((size_t)(i * lBpp + lBpp) > (size_t)pData->mlSize) break;
+			vSum[0] += pPix[lR] / 255.0;
+			vSum[1] += pPix[lG] / 255.0;
+			vSum[2] += pPix[lB] / 255.0;
+			++lCount;
+		}
+		if(lCount <= 0) return false;
+
+		afOut[0] = (float)(vSum[0] / (double)lCount);
+		afOut[1] = (float)(vSum[1] / (double)lCount);
+		afOut[2] = (float)(vSum[2] / (double)lCount);
+		return true;
 	}
 
 	cVulkanTexture::~cVulkanTexture()
@@ -684,6 +738,18 @@ namespace hpl {
 		mvSize = vSize;
 		mPixelFormat = format;
 		mbIsCompressed = PixelFormatIsCompressed(format);
+
+		if(alIdx==0 && mbIsCompressed==false)
+		{
+			float vAvg[3];
+			if(ComputeBitmapAverageColor(apBmp, vAvg))
+			{
+				mvAverageColor[0] = vAvg[0];
+				mvAverageColor[1] = vAvg[1];
+				mvAverageColor[2] = vAvg[2];
+				mbHasAverageColor = true;
+			}
+		}
 		if(mvSize.x<1) mvSize.x=1;
 		if(mvSize.y<1) mvSize.y=1;
 		if(mvSize.z<1) mvSize.z=1;

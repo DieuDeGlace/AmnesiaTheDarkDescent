@@ -72,10 +72,12 @@ namespace hpl {
 
 		static const int klMaxLights = 1024;
 
-		//World-space irradiance probe grid (SH L1), centered on the camera cell
-		static const int klProbeGridX = 12;
-		static const int klProbeGridY = 8;
-		static const int klProbeGridZ = 12;
+		//World-space irradiance probe grid (SH L1), centered on the camera cell.
+		//These are the maximum grid dimensions (quality preset "high"); the active preset
+		//dims are smaller and passed to the shaders through the push constants.
+		static const int klProbeGridX = 16;
+		static const int klProbeGridY = 10;
+		static const int klProbeGridZ = 16;
 		static const int klProbeCount = klProbeGridX * klProbeGridY * klProbeGridZ;
 		static const float kfProbeSpacing;
 
@@ -127,6 +129,17 @@ namespace hpl {
 		bool mbGiFormatWarned;
 		VkBuffer mVProbeBuffer;
 		void *mpProbeAlloc;
+
+		//GI quality preset: grid dims, rays per probe and probe update amortization
+		int mlProbeDimX;
+		int mlProbeDimY;
+		int mlProbeDimZ;
+		int mlProbeRays;
+		int mlProbeUpdateStride;
+		int mlProbeUpdateOffset;
+		int mlPrevBaseCell[3];
+		bool mbHasPrevBaseCell;
+		bool mbForceFullProbeUpdate;
 
 		int mlFrameIndex;
 		int mlLightCount;

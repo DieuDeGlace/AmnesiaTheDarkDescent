@@ -117,6 +117,12 @@ namespace hpl {
 
 		eFrameBufferAttachment GetFrameBufferAttachmentType(){ return eFrameBufferAttachment_Texture;}
 		
+		/**
+		 * Average color of the texture image when the backend knows it (used as the triangle albedo
+		 * approximation for lighting bounces). Returns false when there is no estimate.
+		 */
+		virtual bool GetAverageColor(cColor &aColor){ return false; }
+
 		virtual bool HasAnimation()=0;
 		virtual void NextFrame()=0;
 		virtual void PrevFrame()=0;

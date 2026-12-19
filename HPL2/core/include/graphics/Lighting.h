@@ -65,6 +65,7 @@ namespace hpl {
 		float mvP0[3];
 		float mvP1[3];
 		float mvP2[3];
+		float mvAlbedo[3];	//approximate surface reflectance (average material diffuse color)
 	};
 
 	//-----------------------------------------

@@ -22,6 +22,11 @@
 
 namespace hpl {
 
+	//Probe update push constants: baseCell.xyz grid base cell, grid.x spacing, grid.yzw dims,
+	//params.x ray count, params.y update stride, params.z update offset, params.w GI intensity.
+	//The software and hardware probe variants share the lighting math and differ in TraceScene()
+	//and the binding of the acceleration structure.
+
 	//Software BVH traversal probe update
 	static const char *gpLightingProbeSoftware =
 	R"GLSL(#version 450
@@ -39,12 +44,11 @@ layout(std430, set = 0, binding = 1) readonly buffer FrameData {
 layout(std430, set = 0, binding = 2) readonly buffer Nodes { Node nodes[]; } gNodes;
 layout(std430, set = 0, binding = 3) readonly buffer Tris { Tri tris[]; } gTris;
 layout(std430, set = 0, binding = 4) writeonly buffer Probes { Probe probes[]; } gProbes;
-layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; } pc;
+layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; } pc;
 const float kRayTMin = 0.02;
 const float kRayTMax = 30.0;
-const int kProbeRays = 8;
 
-bool TraceScene(vec3 origin, vec3 dir, out float hitT, out int hitTri)
+bool TraceScene(vec3 origin, vec3 dir, float tmax, out float hitT, out int hitTri)
 {
 	vec3 invDir;
 	invDir.x = abs(dir.x) > 1e-8 ? 1.0 / dir.x : (dir.x >= 0.0 ? 1e12 : -1e12);
@@ -53,7 +57,7 @@ bool TraceScene(vec3 origin, vec3 dir, out float hitT, out int hitTri)
 	int stack[64];
 	int sp = 0;
 	stack[sp++] = 0;
-	float bestT = kRayTMax;
+	float bestT = tmax;
 	int bestTri = -1;
 	while(sp > 0)
 	{
@@ -105,6 +109,14 @@ bool TraceScene(vec3 origin, vec3 dir, out float hitT, out int hitTri)
 vec3 ShadeDirect(vec3 hitPos, vec3 hitNormal)
 {
 	vec3 sum = vec3(0.0);
+	float w1 = 0.0;
+	float w2 = 0.0;
+	vec3 c1 = vec3(0.0);
+	vec3 c2 = vec3(0.0);
+	vec3 p1 = vec3(0.0);
+	vec3 p2 = vec3(0.0);
+	bool has1 = false;
+	bool has2 = false;
 	int count = gFrame.mlLightCount;
 	for(int i = 0; i < count; ++i)
 	{
@@ -112,7 +124,14 @@ vec3 ShadeDirect(vec3 hitPos, vec3 hitNormal)
 		float radius = light.posRadius.w;
 		if(radius <= 0.0001) continue;
 		int type = int(light.params.y + 0.5);
-		if(type == 2 || type == 3) continue;
+		if(type == 3) continue;
+		if(type == 2)
+		{
+			vec3 halfExt = light.boxExtents.xyz * 0.5;
+			vec3 db = abs(hitPos - light.posRadius.xyz) - halfExt;
+			if(max(max(db.x, db.y), db.z) <= 0.0) sum += light.diffuse.rgb;
+			continue;
+		}
 		vec3 toLight = light.posRadius.xyz - hitPos;
 		float d2 = dot(toLight, toLight);
 		float r2 = radius * radius;
@@ -135,9 +154,47 @@ vec3 ShadeDirect(vec3 hitPos, vec3 hitNormal)
 				atten *= edge * edge;
 			}
 		}
-		sum += light.diffuse.rgb * (ndotl * atten);
+		vec3 contrib = light.diffuse.rgb * (ndotl * atten);
+		if(dot(contrib, contrib) <= 1e-10) continue;
+		sum += contrib;
+		if(light.params.z > 0.5)
+		{
+			float w = dot(contrib, vec3(0.299, 0.587, 0.114));
+			if(w > w1)
+			{
+				w2 = w1; c2 = c1; p2 = p1; has2 = has1;
+				w1 = w; c1 = contrib; p1 = light.posRadius.xyz; has1 = true;
+			}
+			else if(w > w2)
+			{
+				w2 = w; c2 = contrib; p2 = light.posRadius.xyz; has2 = true;
+			}
+		}
 	}
-	return sum;
+	vec3 shadowOrigin = hitPos + hitNormal * 0.03;
+	if(has1)
+	{
+		vec3 toL = p1 - shadowOrigin;
+		float dist = length(toL);
+		if(dist > 0.01)
+		{
+			float st;
+			int stri;
+			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, stri)) sum -= c1;
+		}
+	}
+	if(has2)
+	{
+		vec3 toL = p2 - shadowOrigin;
+		float dist = length(toL);
+		if(dist > 0.01)
+		{
+			float st;
+			int stri;
+			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, stri)) sum -= c2;
+		}
+	}
+	return max(sum, vec3(0.0));
 }
 
 void main()
@@ -146,6 +203,10 @@ void main()
 	ivec3 dims = ivec3(int(pc.grid.y + 0.5), int(pc.grid.z + 0.5), int(pc.grid.w + 0.5));
 	int total = dims.x * dims.y * dims.z;
 	if(idx >= uint(total)) return;
+	int stride = max(1, int(pc.params.y + 0.5));
+	int offset = int(pc.params.z + 0.5);
+	if((int(idx) % stride) != offset) return;
+	int rayCount = max(1, int(pc.params.x + 0.5));
 	int ix = int(idx) % dims.x;
 	int iy = (int(idx) / dims.x) % dims.y;
 	int iz = int(idx) / (dims.x * dims.y);
@@ -155,16 +216,16 @@ void main()
 	vec3 c1x = vec3(0.0);
 	vec3 c1y = vec3(0.0);
 	vec3 c1z = vec3(0.0);
-	for(int r = 0; r < kProbeRays; ++r)
+	for(int r = 0; r < rayCount; ++r)
 	{
-		float u = (float(r) + 0.5) / float(kProbeRays);
+		float u = (float(r) + 0.5) / float(rayCount);
 		float z = 1.0 - 2.0 * u;
 		float phi = float(r) * 2.39996323 + probeRand * 6.2831853;
 		float rad = sqrt(max(0.0, 1.0 - z * z));
 		vec3 dir = vec3(rad * cos(phi), z, rad * sin(phi));
 		float hitT = 0.0;
 		int hitTri = -1;
-		if(TraceScene(probePos, dir, hitT, hitTri))
+		if(TraceScene(probePos, dir, kRayTMax, hitT, hitTri))
 		{
 			Tri tri = gTris.tris[hitTri];
 			vec3 p0 = tri.mvP0.xyz;
@@ -177,7 +238,9 @@ void main()
 				n /= nlen;
 				if(dot(n, dir) > 0.0) n = -n;
 				vec3 hitPos = probePos + dir * hitT;
-				vec3 radiance = ShadeDirect(hitPos, n) * 0.8;
+				vec3 triAlbedo = vec3(tri.mvP0.w, tri.mvP1.w, tri.mvP2.w);
+				if(dot(triAlbedo, triAlbedo) < 1e-6) triAlbedo = vec3(0.8);
+				vec3 radiance = ShadeDirect(hitPos, n) * triAlbedo;
 				c0 += radiance * 0.282095;
 				c1x += radiance * (0.488603 * dir.x);
 				c1y += radiance * (0.488603 * dir.y);
@@ -185,7 +248,7 @@ void main()
 			}
 		}
 	}
-	float shNorm = 12.5663706 / float(kProbeRays);
+	float shNorm = 12.5663706 / float(rayCount);
 	Probe p;
 	p.c0 = vec4(c0 * shNorm, 1.0);
 	p.c1x = vec4(c1x * shNorm, 0.0);
@@ -211,15 +274,14 @@ layout(std430, set = 0, binding = 1) readonly buffer FrameData {
 layout(std430, set = 0, binding = 2) readonly buffer Tris { Tri tris[]; } gTris;
 layout(set = 0, binding = 3) uniform accelerationStructureEXT gTopLevel;
 layout(std430, set = 0, binding = 4) writeonly buffer Probes { Probe probes[]; } gProbes;
-layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; } pc;
+layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; } pc;
 const float kRayTMin = 0.02;
 const float kRayTMax = 30.0;
-const int kProbeRays = 8;
 
-bool TraceScene(vec3 origin, vec3 dir, out float hitT, out int hitTri)
+bool TraceScene(vec3 origin, vec3 dir, float tmax, out float hitT, out int hitTri)
 {
 	rayQueryEXT rq;
-	rayQueryInitializeEXT(rq, gTopLevel, gl_RayFlagsOpaqueEXT, 0xFF, origin, kRayTMin, dir, kRayTMax);
+	rayQueryInitializeEXT(rq, gTopLevel, gl_RayFlagsOpaqueEXT, 0xFF, origin, kRayTMin, dir, tmax);
 	while(rayQueryProceedEXT(rq)) {}
 	if(rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionTriangleEXT) return false;
 	hitT = rayQueryGetIntersectionTEXT(rq, true);
@@ -230,6 +292,14 @@ bool TraceScene(vec3 origin, vec3 dir, out float hitT, out int hitTri)
 vec3 ShadeDirect(vec3 hitPos, vec3 hitNormal)
 {
 	vec3 sum = vec3(0.0);
+	float w1 = 0.0;
+	float w2 = 0.0;
+	vec3 c1 = vec3(0.0);
+	vec3 c2 = vec3(0.0);
+	vec3 p1 = vec3(0.0);
+	vec3 p2 = vec3(0.0);
+	bool has1 = false;
+	bool has2 = false;
 	int count = gFrame.mlLightCount;
 	for(int i = 0; i < count; ++i)
 	{
@@ -237,7 +307,14 @@ vec3 ShadeDirect(vec3 hitPos, vec3 hitNormal)
 		float radius = light.posRadius.w;
 		if(radius <= 0.0001) continue;
 		int type = int(light.params.y + 0.5);
-		if(type == 2 || type == 3) continue;
+		if(type == 3) continue;
+		if(type == 2)
+		{
+			vec3 halfExt = light.boxExtents.xyz * 0.5;
+			vec3 db = abs(hitPos - light.posRadius.xyz) - halfExt;
+			if(max(max(db.x, db.y), db.z) <= 0.0) sum += light.diffuse.rgb;
+			continue;
+		}
 		vec3 toLight = light.posRadius.xyz - hitPos;
 		float d2 = dot(toLight, toLight);
 		float r2 = radius * radius;
@@ -260,9 +337,47 @@ vec3 ShadeDirect(vec3 hitPos, vec3 hitNormal)
 				atten *= edge * edge;
 			}
 		}
-		sum += light.diffuse.rgb * (ndotl * atten);
+		vec3 contrib = light.diffuse.rgb * (ndotl * atten);
+		if(dot(contrib, contrib) <= 1e-10) continue;
+		sum += contrib;
+		if(light.params.z > 0.5)
+		{
+			float w = dot(contrib, vec3(0.299, 0.587, 0.114));
+			if(w > w1)
+			{
+				w2 = w1; c2 = c1; p2 = p1; has2 = has1;
+				w1 = w; c1 = contrib; p1 = light.posRadius.xyz; has1 = true;
+			}
+			else if(w > w2)
+			{
+				w2 = w; c2 = contrib; p2 = light.posRadius.xyz; has2 = true;
+			}
+		}
 	}
-	return sum;
+	vec3 shadowOrigin = hitPos + hitNormal * 0.03;
+	if(has1)
+	{
+		vec3 toL = p1 - shadowOrigin;
+		float dist = length(toL);
+		if(dist > 0.01)
+		{
+			float st;
+			int stri;
+			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, stri)) sum -= c1;
+		}
+	}
+	if(has2)
+	{
+		vec3 toL = p2 - shadowOrigin;
+		float dist = length(toL);
+		if(dist > 0.01)
+		{
+			float st;
+			int stri;
+			if(TraceScene(shadowOrigin, toL / dist, dist - 0.05, st, stri)) sum -= c2;
+		}
+	}
+	return max(sum, vec3(0.0));
 }
 
 void main()
@@ -271,6 +386,10 @@ void main()
 	ivec3 dims = ivec3(int(pc.grid.y + 0.5), int(pc.grid.z + 0.5), int(pc.grid.w + 0.5));
 	int total = dims.x * dims.y * dims.z;
 	if(idx >= uint(total)) return;
+	int stride = max(1, int(pc.params.y + 0.5));
+	int offset = int(pc.params.z + 0.5);
+	if((int(idx) % stride) != offset) return;
+	int rayCount = max(1, int(pc.params.x + 0.5));
 	int ix = int(idx) % dims.x;
 	int iy = (int(idx) / dims.x) % dims.y;
 	int iz = int(idx) / (dims.x * dims.y);
@@ -280,16 +399,16 @@ void main()
 	vec3 c1x = vec3(0.0);
 	vec3 c1y = vec3(0.0);
 	vec3 c1z = vec3(0.0);
-	for(int r = 0; r < kProbeRays; ++r)
+	for(int r = 0; r < rayCount; ++r)
 	{
-		float u = (float(r) + 0.5) / float(kProbeRays);
+		float u = (float(r) + 0.5) / float(rayCount);
 		float z = 1.0 - 2.0 * u;
 		float phi = float(r) * 2.39996323 + probeRand * 6.2831853;
 		float rad = sqrt(max(0.0, 1.0 - z * z));
 		vec3 dir = vec3(rad * cos(phi), z, rad * sin(phi));
 		float hitT = 0.0;
 		int hitTri = -1;
-		if(TraceScene(probePos, dir, hitT, hitTri))
+		if(TraceScene(probePos, dir, kRayTMax, hitT, hitTri))
 		{
 			Tri tri = gTris.tris[hitTri];
 			vec3 p0 = tri.mvP0.xyz;
@@ -302,7 +421,9 @@ void main()
 				n /= nlen;
 				if(dot(n, dir) > 0.0) n = -n;
 				vec3 hitPos = probePos + dir * hitT;
-				vec3 radiance = ShadeDirect(hitPos, n) * 0.8;
+				vec3 triAlbedo = vec3(tri.mvP0.w, tri.mvP1.w, tri.mvP2.w);
+				if(dot(triAlbedo, triAlbedo) < 1e-6) triAlbedo = vec3(0.8);
+				vec3 radiance = ShadeDirect(hitPos, n) * triAlbedo;
 				c0 += radiance * 0.282095;
 				c1x += radiance * (0.488603 * dir.x);
 				c1y += radiance * (0.488603 * dir.y);
@@ -310,7 +431,7 @@ void main()
 			}
 		}
 	}
-	float shNorm = 12.5663706 / float(kProbeRays);
+	float shNorm = 12.5663706 / float(rayCount);
 	Probe p;
 	p.c0 = vec4(c0 * shNorm, 1.0);
 	p.c1x = vec4(c1x * shNorm, 0.0);
@@ -334,9 +455,8 @@ layout(set = 0, binding = 2, rgba8) readonly uniform image2D gDiffuseTex;
 layout(set = 0, binding = 3, rgba8) readonly uniform image2D gNormalTex;
 layout(set = 0, binding = 4, rgba8) readonly uniform image2D gDepthTex;
 layout(set = 0, binding = 5, rgba8) uniform image2D gAccumTex;
-layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; } pc;
+layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; } pc;
 const float kPi = 3.14159265;
-const float kGiIntensity = 1.0;
 
 vec3 MulPoint(float m[16], vec3 p)
 {
@@ -406,7 +526,7 @@ void main()
 	}
 
 	vec3 albedo = max(diff.rgb, vec3(0.0));
-	vec3 indirect = albedo * irradiance * (kGiIntensity / kPi);
+	vec3 indirect = albedo * irradiance * (pc.params.w / kPi);
 	if(any(isnan(indirect)) || any(isinf(indirect))) return;
 
 	vec4 accum = imageLoad(gAccumTex, px);
