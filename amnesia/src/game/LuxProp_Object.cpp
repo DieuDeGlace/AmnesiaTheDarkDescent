@@ -227,10 +227,16 @@ void cLuxProp_Object_BodyCallback::OnBodyCollide(iPhysicsBody *apBody, iPhysicsB
 		{
 			mpObject->Break();
 		}
+		//Log hits that are too weak, but not objects that just lie on it
+		else if(fTotalEnergy > cMath::Max(mpObject->mBreakData.mfMinEnergy*0.1f, mpObject->mfHardestHit*1.5f))
+		{
+			mpObject->mfHardestHit = fTotalEnergy;
+			Log("'%s' was hit by '%s' and did not break, energy %.2f of %.2f\n", mpObject->GetName().c_str(), apCollideBody->GetName().c_str(),
+																				fTotalEnergy, mpObject->mBreakData.mfMinEnergy);
+		}
 	}
 	
-	
-	/////////////////////////////
+		/////////////////////////////
 	// Prop stuff
 	// This is not needed since the code above does all breaking needs!
 	/*iLuxEntity *pEntity = (iLuxEntity*)apCollideBody->GetUserData();
@@ -279,6 +285,7 @@ void cLuxProp_Object_BodyCallback::OnBodyCollide(iPhysicsBody *apBody, iPhysicsB
 cLuxProp_Object::cLuxProp_Object(const tString &asName,int alID, cLuxMap *apMap) : iLuxProp(asName,alID,apMap, eLuxPropType_Object)
 {
 	mbBroken = false;
+	mfHardestHit =0;
 	mfLifeLengthCount =0;
 	mlStuckState =0;
 

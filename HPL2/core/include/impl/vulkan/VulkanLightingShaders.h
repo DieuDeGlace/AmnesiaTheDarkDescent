@@ -54,8 +54,9 @@ struct cLight
 	vec4 vPosRadius;
 	vec4 vDirHalfAngle;
 	vec4 vDiffuse;
-	vec4 vParams;			//x source radius, y type, z shadow strength
+	vec4 vParams;			//x source radius, y type, z shadow strength, w radius of the ring of flames
 	vec4 vBoxExtents;
+	vec4 vShadowSource;		//w distance where nothing casts shadows
 };
 
 //Same as cLightingGpuFrame
@@ -264,15 +265,13 @@ void GetSurface(cHit aHit, out vec3 avNormal, out vec3 avAlbedo)
 	avAlbedo = unpackUnorm4x8(vSurface.y).rgb;
 }
 
-//Lamps are often modelled around the light, so what is closest to it never casts a shadow
-const float kLightClearance = 0.15;
-
-bool IsLightVisible(vec3 avPos, vec3 avLightPos)
+//Lamps are modelled around the light, so nothing within the clearance casts a shadow
+bool IsLightVisible(vec3 avPos, vec3 avLightPos, float afClearance)
 {
 	vec3 vToLight = avLightPos - avPos;
 	float fDistance = length(vToLight);
-	if(fDistance <= kLightClearance + kRayMinT) return true;
-	return TraceAny(avPos, vToLight / fDistance, fDistance - kLightClearance, kRayMask_Shadow) == false;
+	if(fDistance <= afClearance + kRayMinT) return true;
+	return TraceAny(avPos, vToLight / fDistance, fDistance - afClearance, kRayMask_Shadow) == false;
 }
 )GLSL";
 
@@ -401,7 +400,11 @@ vec3 GetDirectLight(vec3 avPos, vec3 avNormal)
 		}
 	}
 
-	if(lPicked < 0 || IsLightVisible(avPos + avNormal * 0.03, gvLights[lPicked].vPosRadius.xyz) == false) return vAmbient;
+	if(lPicked < 0) return vAmbient;
+	vec4 vSource = gvLights[lPicked].vShadowSource;
+	float fRingAngle = GetRandom() * 6.2831853;
+	vSource.xz += vec2(cos(fRingAngle), sin(fRingAngle)) * gvLights[lPicked].vParams.w;
+	if(IsLightVisible(avPos + avNormal * 0.03, vSource.xyz, vSource.w) == false) return vAmbient;
 	return vAmbient + vPicked * (fTotalWeight / fPickedWeight);
 }
 
@@ -555,11 +558,13 @@ void main()
 		if(fStrongest * light.vParams.z * (1.0 - fDistSqr / (light.vPosRadius.w * light.vPosRadius.w)) < 0.002) continue;
 
 		////////////////////////////
-		// Points on a disk that faces the surface, as large as the light source
-		vec3 vDir = vToLight / sqrt(fDistSqr);
+		// Points on a disk that faces the surface, as large as the light source.
+		// The disk also moves around the ring if the lamp has many flames.
+		vec3 vDir = normalize(light.vShadowSource.xyz - vPos);
 		vec3 vSide = normalize(abs(vDir.y) < 0.9 ? cross(vDir, vec3(0.0, 1.0, 0.0)) : cross(vDir, vec3(1.0, 0.0, 0.0)));
 		vec3 vUp = cross(vSide, vDir);
 		float fSize = gFrame.vShadowSize.z != 0 ? light.vParams.x : 0.0;
+		float fRing = gFrame.vShadowSize.z != 0 ? light.vParams.w : 0.0;
 
 		//The first two points are on opposite sides. If they agree, the pixel is most likely not at the edge of a shadow.
 		int lSeen = 0;
@@ -570,8 +575,9 @@ void main()
 			float fSample = float(lPattern * lRays + lTraced);
 			float fRadius = fSize * sqrt((fSample + 0.5) / float(16 * lRays));
 			float fAngle = fSample * kGoldenAngle;
-			vec3 vLightPos = light.vPosRadius.xyz + (vSide * cos(fAngle) + vUp * sin(fAngle)) * fRadius;
-			if(IsLightVisible(vRayPos, vLightPos)) ++lSeen;
+			vec2 vCircle = vec2(cos(fAngle), sin(fAngle));
+			vec3 vLightPos = light.vShadowSource.xyz + (vSide * vCircle.x + vUp * vCircle.y) * fRadius + vec3(vCircle.x, 0.0, vCircle.y) * fRing;
+			if(IsLightVisible(vRayPos, vLightPos, light.vShadowSource.w)) ++lSeen;
 		}
 		lVisible = bitfieldInsert(lVisible, uint(lSeen * 15 / lTraced), i * 4, 4);
 	}

@@ -214,6 +214,17 @@ namespace hpl {
 		float GetSourceRadius(){ return mfSourceRadius;}
 		void SetSourceRadius(float afX){ mfSourceRadius = afX;}
 
+		/**
+		 * Sets where ray traced shadows are cast from, if that is not the position of the light. Only changes the shadows.
+		 * \param avLocalPos position relative to the light, so it follows when the light moves.
+		 * \param afClearance nothing closer than this to the position casts a shadow. Must be large enough for the lamp not to block its own light.
+		 * \param afRingRadius radius of a horizontal ring of flames around the position, 0 if there is only one.
+		 */
+		void SetShadowSource(const cVector3f& avLocalPos, float afClearance, float afRingRadius);
+		cVector3f GetShadowSourceWorldPosition();
+		float GetShadowSourceClearance(){ return mfShadowSourceClearance;}
+		float GetShadowSourceRingRadius(){ return mfShadowSourceRingRadius;}
+
 		void UpdateLight(float afTimeStep);
 
 		void SetWorld(cWorld *apWorld){ mpWorld = apWorld;}
@@ -250,6 +261,9 @@ namespace hpl {
 
 		cColor mSpecularColor;
 		float mfSourceRadius;
+		cVector3f mvShadowSourcePos;
+		float mfShadowSourceClearance;
+		float mfShadowSourceRingRadius;
 		float mfRadius;
 
 		bool mbCastShadows;

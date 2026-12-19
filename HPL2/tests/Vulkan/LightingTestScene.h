@@ -111,7 +111,10 @@ public:
 			light.mvPositionRadius[0] = vPos.x + 3; light.mvPositionRadius[1] = 2.5f; light.mvPositionRadius[2] = vPos.z + 3; light.mvPositionRadius[3] = 7;
 			light.mvDirectionHalfAngle[3] = -1;
 			light.mvDiffuse[0] = 1.0f; light.mvDiffuse[1] = 0.7f; light.mvDiffuse[2] = 0.4f; light.mvDiffuse[3] = 0.5f;
+			light.mvParams[0] = 0.05f;	//Same as the default of iLight
 			light.mvParams[1] = (float)eLightingLightType_Point;
+			memcpy(light.mvShadowSource, light.mvPositionRadius, sizeof(float)*3);
+			light.mvShadowSource[3] = 0.15f;
 			mvLights.push_back(light);
 		}
 		AddBox(mvBox, cVector3f(-0.5f,-0.5f,-0.5f), cVector3f(0.5f,0.5f,0.5f), 7, cColor(0.4f,0.3f,0.2f,1));

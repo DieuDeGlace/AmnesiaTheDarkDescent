@@ -92,6 +92,8 @@ public:
 		light.mvDiffuse[0] = light.mvDiffuse[1] = light.mvDiffuse[2] = 0.9f;
 		light.mvParams[0] = 0.15f;
 		light.mvParams[2] = afShadowStrength;
+		memcpy(light.mvShadowSource, avPos.v, sizeof(float)*3);
+		light.mvShadowSource[3] = 0.15f;
 		return light;
 	}
 
@@ -302,6 +304,60 @@ static void TestShadows(cTestRoom& aRoom)
 	aRoom.Read("lamp");
 	aRoom.Swap();
 	Check(aRoom.GetColor(gvFloorUnderLight).x > vOpen.x * 0.8f, "a lamp does not block its own light");
+
+	////////////////////////////
+	// Shadows from a flame that is beside the light. The light itself stays where it is.
+	cLightingLight flameLight = light;
+	flameLight.mvShadowSource[0] -= 2.5f;
+	const cVector3f vFlameShadow(1.9f, 0, -1);
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(light);
+	aRoom.End();
+	aRoom.Read("flame_before");
+	aRoom.Swap();
+	const float fBefore = aRoom.GetColor(gvFloorUnderLight).x;
+
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(flameLight);
+	aRoom.End();
+	aRoom.Read("flame_open");
+	aRoom.Swap();
+	cVector3f vFlameOpen = aRoom.GetColor(vFlameShadow);
+	const float fWithFlame = aRoom.GetColor(gvFloorUnderLight).x;
+	printf("     floor is %.1f, with a flame beside the light %.1f\n", fBefore, fWithFlame);
+	Check(fabsf(fWithFlame - fBefore) < 3, "brightness does not depend on the flame");
+
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(flameLight);
+	aRoom.AddCube(cVector3f(0,1.5f,-1), 1, true);
+	aRoom.End();
+	aRoom.Read("flame");
+	aRoom.Swap();
+	Check(aRoom.GetColor(gvFloorUnderLight).x > vOpen.x * 0.8f && aRoom.GetColor(vFlameShadow).x < vFlameOpen.x * 0.5f, "shadow points away from the flame");
+
+	////////////////////////////
+	// Chandelier, the flames around the cube light up the floor below it
+	cLightingLight ringLight = light;
+	ringLight.mvParams[3] = 3.0f;
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(ringLight);
+	aRoom.AddCube(cVector3f(0,1.5f,-1), 1, true);
+	aRoom.End();
+	aRoom.Read("ring");
+	aRoom.Swap();
+	Check(aRoom.GetColor(gvFloorUnderLight).x > vOpen.x * 0.8f, "light from a ring of flames gets around a cube");
+
+	////////////////////////////
+	// Lamp that is larger than the normal clearance
+	cLightingLight lampLight = light;
+	lampLight.mvShadowSource[3] = 0.35f;
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(lampLight);
+	aRoom.AddCube(gvLightPos, 0.34f, true);
+	aRoom.End();
+	aRoom.Read("large_lamp");
+	aRoom.Swap();
+	Check(aRoom.GetColor(gvFloorUnderLight).x > vOpen.x * 0.8f, "a large lamp does not block its own light");
 }
 
 //----------------------------------------------------

@@ -155,6 +155,7 @@ private:
 
 	//Vars
 	bool mbBroken;
+	float mfHardestHit;
 	float mfLifeLengthCount;
 	tString msContainedItem;
 	int mlStuckState;

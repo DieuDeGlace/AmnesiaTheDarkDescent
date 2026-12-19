@@ -1,6 +1,8 @@
 # Engine tests, not part of the default build.
 # Build one with: cmake --build . --config Release --target <name>
 
+AddTestTarget(PhysicsBreakTest Physics/PhysicsBreakTest.cpp)
+
 if(HPL2_VULKAN)
     AddTestTarget(VulkanDeviceTest Vulkan/VulkanDeviceTest.cpp)
     target_include_directories(VulkanDeviceTest PRIVATE ${VMA_INCLUDE_DIR})

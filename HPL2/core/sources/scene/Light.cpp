@@ -84,7 +84,10 @@ namespace hpl {
 		mbCastShadows = false;
 		mlShadowCastersAffected = eObjectVariabilityFlag_All;
 		mfRadius =0;
-		mfSourceRadius = 0;
+		mfSourceRadius = 0.05f;				//About the size of a flame, gives shadows soft edges
+		mvShadowSourcePos = 0;
+		mfShadowSourceClearance = 0.15f;	//Lamps are often modelled around the light
+		mfShadowSourceRingRadius = 0;
 		mfFadeTime=0;
 		mbFlickering = false;
 	
@@ -140,6 +143,20 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+
+	void iLight::SetShadowSource(const cVector3f& avLocalPos, float afClearance, float afRingRadius)
+	{
+		mvShadowSourcePos = avLocalPos;
+		mfShadowSourceClearance = afClearance;
+		mfShadowSourceRingRadius = afRingRadius;
+	}
+
+	cVector3f iLight::GetShadowSourceWorldPosition()
+	{
+		return cMath::MatrixMul(GetWorldMatrix(), mvShadowSourcePos);
+	}
+
+	//-----------------------------------------------------------------------
 
 	void iLight::SetDiffuseColor(cColor aColor)
 	{

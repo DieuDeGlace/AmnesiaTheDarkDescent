@@ -18,7 +18,7 @@
  */
 //Lighting benchmark: CPU and GPU time of the lighting layer in a synthetic hall at 1920x1080.
 //Nothing is shown on screen. Arguments, all optional: <lighting quality 0-3> <shadow quality 0-2> <shadow resolution 0-2>
-//<software rays 0-1> <radius of the lights in meters>
+//<software rays 0-1> <radius of the lights in meters> <radius of the ring of flames in meters>
 
 #include "LightingTestScene.h"
 
@@ -53,6 +53,7 @@ int main(int argc, char *argv[])
 	cLightingTestScene scene;
 	scene.CreateHall();
 	if(argc > 5) for(size_t i=0; i<scene.mvLights.size(); ++i) scene.mvLights[i].mvPositionRadius[3] = (float)atof(argv[5]);
+	if(argc > 6) for(size_t i=0; i<scene.mvLights.size(); ++i) scene.mvLights[i].mvParams[3] = (float)atof(argv[6]);
 	scene.CreateGBuffer(pGfx, 1920, 1080);
 	printf("%d static triangles, %d moving objects, %d lights\n", (int)scene.mvStatic.size(), (int)scene.mvObjects.size(), (int)scene.mvLights.size());
 

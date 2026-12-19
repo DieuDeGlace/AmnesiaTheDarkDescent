@@ -1711,6 +1711,11 @@ namespace hpl {
 		apData->mvPositionRadius[3] = apLight->GetRadius();
 		apData->mvParams[0] = apLight->GetSourceRadius();
 		apData->mvParams[1] = (float)apLight->GetLightType();
+		apData->mvParams[3] = apLight->GetShadowSourceRingRadius();
+
+		cVector3f vShadowPos = apLight->GetShadowSourceWorldPosition();
+		for(int i=0; i<3; ++i) apData->mvShadowSource[i] = vShadowPos.v[i];
+		apData->mvShadowSource[3] = apLight->GetShadowSourceClearance();
 
 		if(apLight->GetLightType() == eLightType_Spot)
 		{

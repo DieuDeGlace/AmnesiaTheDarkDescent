@@ -124,6 +124,7 @@ public:
 
 private:
 	void SetupLampLightConnection();
+	void SetupShadowSource();
 
 	//Vars
 	bool mbLit;

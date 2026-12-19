@@ -69,7 +69,7 @@ namespace hpl {
 
 	/**
 	 * Copy of a scene light. The gameplay light is only read, never changed.
-	 * Same layout as cLight in the shaders, 80 bytes.
+	 * Same layout as cLight in the shaders, 96 bytes.
 	 */
 	class cLightingLight
 	{
@@ -77,8 +77,9 @@ namespace hpl {
 		float mvPositionRadius[4];		//xyz world position, w radius
 		float mvDirectionHalfAngle[4];	//xyz normalized direction, w cos(half FOV) for spots
 		float mvDiffuse[4];				//rgba diffuse color
-		float mvParams[4];				//x source radius, y eLightingLightType, z shadow strength 0-1 (only used by AddShadowLight)
+		float mvParams[4];				//x source radius, y eLightingLightType, z shadow strength 0-1 (only used by AddShadowLight), w radius of the ring around mvShadowSource
 		float mvBoxExtents[4];			//xyz size of box lights
+		float mvShadowSource[4];		//xyz world position that shadows are cast from, w distance from it where nothing casts shadows
 	};
 
 	//-----------------------------------------

@@ -264,7 +264,7 @@ void cLuxProp_Lamp::OnResetProperties()
 
 void cLuxProp_Lamp::OnSetupAfterLoad(cWorld *apWorld)
 {
-	
+	SetupShadowSource();
 }
 
 //-----------------------------------------------------------------------
@@ -362,6 +362,44 @@ void cLuxProp_Lamp::SetupLampLightConnection()
 		}
 	}
 	mbLightConnectionSetup = true;
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxProp_Lamp::SetupShadowSource()
+{
+	//The lights are often placed far out from the lamp to get an even light. Their shadows must still point away from the flames.
+	//There is a billboard at each flame, also when the lamp is not lit.
+	if(mvBillboards.empty()) return;
+
+	cVector3f vCentre = 0;
+	for(size_t i=0; i<mvBillboards.size(); ++i) vCentre += mvBillboards[i]->GetWorldPosition();
+	vCentre = vCentre / (float)mvBillboards.size();
+
+	//Chandeliers and the like have their flames in a ring
+	float fRingRadius = 0;
+	if(mvBillboards.size() > 2)
+	{
+		for(size_t i=0; i<mvBillboards.size(); ++i)
+		{
+			cVector3f vToFlame = mvBillboards[i]->GetWorldPosition() - vCentre;
+			vToFlame.y = 0;
+			fRingRadius += vToFlame.Length();
+		}
+		fRingRadius /= (float)mvBillboards.size();
+	}
+
+	//Enough for nearly all of the light to get out of the lanterns and torches in the game, large lamps need a bit more
+	const float fClearance = cMath::Clamp(fRingRadius, 0.35f, 0.5f);
+
+	const float fMaxDistance = 2.5f;
+	for(size_t i=0; i<mvLights.size(); ++i)
+	{
+		iLight *pLight = mvLights[i];
+		if(cMath::Vector3Dist(pLight->GetWorldPosition(), vCentre) > fMaxDistance) continue;
+
+		pLight->SetShadowSource(cMath::MatrixMul(cMath::MatrixInverse(pLight->GetWorldMatrix()), vCentre), fClearance, fRingRadius);
+	}
 }
 
 //-----------------------------------------------------------------------
