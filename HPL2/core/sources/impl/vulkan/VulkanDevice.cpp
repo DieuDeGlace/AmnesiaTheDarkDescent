@@ -406,6 +406,8 @@ namespace hpl {
 				vkDestroyShaderModule(mDevice, (VkShaderModule)del.mlHandle, NULL); break;
 			case eVulkanDeferredType_QueryPool:
 				vkDestroyQueryPool(mDevice, (VkQueryPool)del.mlHandle, NULL); break;
+			case eVulkanDeferredType_AccelerationStructure:
+				mpDestroyAccelerationStructure(mDevice, (VkAccelerationStructureKHR)del.mlHandle, NULL); break;
 			}
 		}
 		aFrame.mvDeletes.clear();
@@ -521,6 +523,25 @@ namespace hpl {
 		barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
 		barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT;	//Host for readbacks
 		barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+
+		VkDependencyInfo depInfo = {};
+		depInfo.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+		depInfo.memoryBarrierCount = 1;
+		depInfo.pMemoryBarriers = &barrier;
+
+		vkCmdPipelineBarrier2(aCmd, &depInfo);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanDevice::AddComputeBarrier(VkCommandBuffer aCmd)
+	{
+		VkMemoryBarrier2 barrier = {};
+		barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+		barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		barrier.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+		barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
 
 		VkDependencyInfo depInfo = {};
 		depInfo.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
@@ -743,6 +764,7 @@ namespace hpl {
 
 		vkGetDeviceQueue(mDevice, mlQueueFamily, 0, &mQueue);
 		mpCmdPushDescriptorSet = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(mDevice, "vkCmdPushDescriptorSetKHR");
+		mpDestroyAccelerationStructure = (PFN_vkDestroyAccelerationStructureKHR)vkGetDeviceProcAddr(mDevice, "vkDestroyAccelerationStructureKHR");
 
 		return true;
 	}

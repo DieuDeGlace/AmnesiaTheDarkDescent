@@ -43,7 +43,11 @@ namespace hpl {
 			mpLowLevelGraphics(apLowLevelGraphics),
 			mDrawType(aDrawType), mUsageType(aUsageType), 
 			mlReservedVtxSize(alReserveVtxSize), mlReservedIdxSize(alReserveIdxSize),
-			mlElementNum(-1) {}
+			mlElementNum(-1), mlPositionUpdateCount(0)
+		{
+			static unsigned int lNextUniqueId = 0;
+			mlUniqueId = ++lNextUniqueId;
+		}
 		
 		virtual ~iVertexBuffer(){}
 
@@ -109,6 +113,15 @@ namespace hpl {
 		int GetElementNum(){ return mlElementNum;}
 
 		tVertexElementFlag GetVertexElementFlags(){ return mVertexFlags;}
+
+		/**
+		 * Never used by another buffer, not even after this one is destroyed.
+		 */
+		unsigned int GetUniqueId(){ return mlUniqueId;}
+		/**
+		 * Number of times the positions have been changed with UpdateData. Only counted by Vulkan.
+		 */
+		unsigned int GetPositionUpdateCount(){ return mlPositionUpdateCount;}
 	
 	protected:
 		iLowLevelGraphics* mpLowLevelGraphics;
@@ -122,6 +135,9 @@ namespace hpl {
 		int mlReservedIdxSize;
 
 		int mlElementNum;
+
+		unsigned int mlUniqueId;
+		unsigned int mlPositionUpdateCount;
 
 		bool mbTangents;
 	};

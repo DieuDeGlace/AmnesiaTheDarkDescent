@@ -52,6 +52,7 @@
 
 #include "graphics/Graphics.h"
 #include "graphics/LowLevelGraphics.h"
+#include "graphics/Lighting.h"
 #include "graphics/RendererDeferred.h"
 #include "graphics/RendererSimple.h"
 #include "graphics/RenderList.h"

@@ -59,6 +59,7 @@ public:
 	float mfTextureAnisotropy;
 	int mlShadowQuality;
 	int mlShadowRes;
+	int mlLightingQuality; //eLightingQuality
 
 	bool mbSSAOActive;
 	int mlSSAOSamples;

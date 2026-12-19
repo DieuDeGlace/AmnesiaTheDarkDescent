@@ -17,22 +17,19 @@
  * along with Amnesia: The Dark Descent.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-//Milestone 1d test: per-frame light packet buffer, frame data and G-buffer hook storage.
-//Offscreen, no window. Run with no arguments. Exit code 0 = pass.
+//Lighting test: renders a small room through the lighting layer the same way the game does, and checks the light on
+//the screen. Runs with ray tracing hardware (if there is any) and in software.
+//Offscreen, no window. Run with no arguments, or with a folder to save the images to. Exit code 0 = pass.
 
-#include "impl/vulkan/VulkanDevice.h"
-#include "impl/vulkan/VulkanLighting.h"
-#include "graphics/Lighting.h"
+#include "LightingTestScene.h"
 
 #include "system/LowLevelSystem.h"
+#include "system/Platform.h"
+#include "system/String.h"
+#include "graphics/Bitmap.h"
 
-#include <cstdio>
-#include <cstring>
+#include <cstdlib>
 
-using namespace hpl;
-
-//The engine's own entry point (WinMain) calls this. The test is a console program with its own
-//main, so this is never called, it is only needed to link the engine library.
 int hplMain(const tString &asCommandLine){ return 0;}
 
 static int glFailures = 0;
@@ -43,150 +40,498 @@ static void Check(bool abX, const char *asWhat)
 	if(abX==false) ++glFailures;
 }
 
-static cLightingLight MakeLight(float afX, float afRadius, float afR, float afG, float afB)
+//////////////////////////////////////////////////////////////////////////
+// ROOM
+//////////////////////////////////////////////////////////////////////////
+
+static const int glSize = 256;
+
+/**
+ * 10x4x10 meter room with a red wall to the left and a blue to the right. Only the room is in the G-buffer.
+ */
+class cTestRoom
 {
-	cLightingLight light;
-	memset(&light, 0, sizeof(light));
-	light.mvPositionRadius[0] = afX;
-	light.mvPositionRadius[1] = 2.0f;
-	light.mvPositionRadius[2] = -3.0f;
-	light.mvPositionRadius[3] = afRadius;
-	light.mvDirectionHalfAngle[2] = 1.0f;
-	light.mvDirectionHalfAngle[3] = 0.5f;
-	light.mvDiffuse[0] = afR;
-	light.mvDiffuse[1] = afG;
-	light.mvDiffuse[2] = afB;
-	light.mvDiffuse[3] = 1.0f;
-	light.mvParams[0] = 0.05f;
-	light.mvParams[1] = (float)eLightingLightType_Spot;
-	light.mvParams[2] = 1.0f;
-	return light;
+public:
+	cTestRoom(cLowLevelGraphicsVulkan *apGfx) : mpGfx(apGfx), mpLighting(apGfx->GetLighting()), mlFrameNum(0)
+	{
+		const cColor grey(0.6f, 1);
+		std::vector<cLightingTriangle>& vTris = mScene.mvStatic;
+		cLightingTestScene::AddPatch(vTris, cVector3f(-5,0,-5), cVector3f(0,0,10), cVector3f(10,0,0), 4, 4, grey);
+		cLightingTestScene::AddPatch(vTris, cVector3f(-5,4,-5), cVector3f(10,0,0), cVector3f(0,0,10), 4, 4, grey);
+		cLightingTestScene::AddPatch(vTris, cVector3f(-5,0,-5), cVector3f(0,4,0), cVector3f(0,0,10), 4, 4, cColor(0.8f,0.05f,0.05f,1));
+		cLightingTestScene::AddPatch(vTris, cVector3f(5,0,-5), cVector3f(0,0,10), cVector3f(0,4,0), 4, 4, cColor(0.05f,0.05f,0.8f,1));
+		cLightingTestScene::AddPatch(vTris, cVector3f(-5,0,-5), cVector3f(10,0,0), cVector3f(0,4,0), 4, 4, grey);
+		cLightingTestScene::AddPatch(vTris, cVector3f(-5,0,5), cVector3f(0,4,0), cVector3f(10,0,0), 4, 4, grey);
+		mScene.mvCamera = cVector3f(0, 2, 4);
+		mScene.CreateGBuffer(apGfx, glSize, glSize);
+
+		//Unit cube with shared corners
+		for(int i=0; i<8; ++i)
+		{
+			cVector3f vCorner((i&1) ? 0.5f : -0.5f, (i&2) ? 0.5f : -0.5f, (i&4) ? 0.5f : -0.5f);
+			mvCube.insert(mvCube.end(), vCorner.v, vCorner.v + 3);
+		}
+		const unsigned int vIndices[36] = {	0,2,1, 1,2,3, 4,5,6, 5,7,6, 0,1,4, 1,5,4, 2,6,3, 3,6,7, 0,4,2, 2,4,6, 1,3,5, 3,7,5 };
+		mvCubeIndices.assign(vIndices, vIndices + 36);
+	}
+
+	~cTestRoom(){ mScene.Destroy(mpGfx);}
+
+	void SetSettings(const cLightingSettings& aSettings)
+	{
+		mpLighting->SetSettings(aSettings);
+		mpLighting->SetStaticGeometry(&mScene.mvStatic[0], (int)mScene.mvStatic.size());
+	}
+
+	static cLightingLight GetLight(const cVector3f& avPos, float afShadowStrength)
+	{
+		cLightingLight light;
+		memset(&light, 0, sizeof(light));
+		memcpy(light.mvPositionRadius, avPos.v, sizeof(float)*3);
+		light.mvPositionRadius[3] = 8;
+		light.mvDiffuse[0] = light.mvDiffuse[1] = light.mvDiffuse[2] = 0.9f;
+		light.mvParams[0] = 0.15f;
+		light.mvParams[2] = afShadowStrength;
+		return light;
+	}
+
+	void AddCube(const cVector3f& avPos, const cVector3f& avScale, bool abCastShadows, unsigned int alVersion=0)
+	{
+		cLightingMesh mesh;
+		memset(&mesh, 0, sizeof(mesh));
+		mesh.mlId = 7;
+		mesh.mlVersion = alVersion;
+		mesh.mpPositions = &mvCube[0];
+		mesh.mlPositionStride = 3;
+		mesh.mlVertexNum = 8;
+		mesh.mpIndices = &mvCubeIndices[0];
+		mesh.mlIndexNum = 36;
+		mesh.mvAlbedo[0] = mesh.mvAlbedo[1] = mesh.mvAlbedo[2] = 0.5f;
+		mpLighting->AddObject(mesh, cMath::MatrixMul(cMath::MatrixTranslate(avPos), cMath::MatrixScale(avScale)), abCastShadows);
+	}
+
+	void Begin()
+	{
+		mpGfx->GetCommandBuffer();
+		mpLighting->BeginFrame();
+	}
+
+	/**
+	 * Renders to an accumulation buffer with the specified grey level in it.
+	 */
+	void End(float afBackground=0)
+	{
+		mpGfx->SetCurrentFrameBuffer(mScene.mpAccumBuffer);
+		mpGfx->SetClearColor(cColor(afBackground, 1));
+		mpGfx->ClearFrameBuffer(eClearFrameBufferFlag_Color);
+
+		cLightingFrame frame;
+		mScene.GetFrame(&frame);
+		iTexture *vGBuffer[4] = { mScene.mvGBuffer[0], mScene.mvGBuffer[1], mScene.mvGBuffer[2], NULL };
+		mpLighting->RenderFrame(frame, vGBuffer, mScene.mpFalloff, mScene.mpAccumBuffer);
+	}
+
+	void Read(const tString& asName)
+	{
+		cBitmap *pBitmap = mpGfx->CopyFrameBufferToBitmap();
+		mvPixels.assign(pBitmap->GetData(0,0)->mpData, pBitmap->GetData(0,0)->mpData + glSize*glSize*4);
+		hplDelete(pBitmap);
+		if(msFolder != "") Save(msFolder + "/" + msPrefix + asName + ".bmp");
+	}
+
+	void Swap()
+	{
+		mpGfx->SetCurrentFrameBuffer(NULL);
+		mpGfx->SwapBuffers();
+		++mlFrameNum;
+	}
+
+	/**
+	 * Average color around a place in the room, 0-255
+	 */
+	cVector3f GetColor(const cVector3f& avPos, int alSize=2)
+	{
+		cVector3f vView = avPos - mScene.mvCamera;
+		int lX = (int)((vView.x / -vView.z * 0.5f + 0.5f) * glSize);
+		int lY = (int)((vView.y / -vView.z * 0.5f + 0.5f) * glSize);
+		cVector3f vSum(0);
+		for(int y=lY-alSize; y<=lY+alSize; ++y)
+		for(int x=lX-alSize; x<=lX+alSize; ++x)
+		{
+			const unsigned char *pPixel = &mvPixels[(y*glSize + x)*4];
+			vSum += cVector3f(pPixel[0], pPixel[1], pPixel[2]);
+		}
+		return vSum / (float)((alSize*2+1)*(alSize*2+1));
+	}
+
+	float GetAverage()
+	{
+		double fSum = 0;
+		for(size_t i=0; i<mvPixels.size(); ++i) if(i%4 != 3) fSum += mvPixels[i];
+		return (float)(fSum / (glSize*glSize*3));
+	}
+
+	void Save(const tString& asFile)
+	{
+		FILE *pFile = fopen(asFile.c_str(), "wb");
+		if(pFile==NULL) return;
+		unsigned char vHeader[54] = {'B','M'};
+		int vInfo[] = { 54 + glSize*glSize*3, 0, 54, 40, glSize, glSize, 1 | (24<<16), 0, glSize*glSize*3, 0, 0, 0, 0 };
+		memcpy(vHeader + 2, vInfo, sizeof(vInfo));
+		fwrite(vHeader, 1, 54, pFile);
+		for(int i=0; i<glSize*glSize; ++i)
+		{
+			unsigned char vBGR[3] = { mvPixels[i*4+2], mvPixels[i*4+1], mvPixels[i*4] };
+			fwrite(vBGR, 1, 3, pFile);
+		}
+		fclose(pFile);
+	}
+
+	cLowLevelGraphicsVulkan *mpGfx;
+	iLighting *mpLighting;
+	cLightingTestScene mScene;
+	std::vector<float> mvCube;
+	std::vector<unsigned int> mvCubeIndices;
+	std::vector<unsigned char> mvPixels;
+	tString msFolder;
+	tString msPrefix;
+	int mlFrameNum;
+};
+
+//////////////////////////////////////////////////////////////////////////
+// TESTS
+//////////////////////////////////////////////////////////////////////////
+
+static const cVector3f gvLightPos(0, 3.2f, -1);
+static const cVector3f gvFloorUnderLight(0, 0, -1);
+static const cVector3f gvFloorToTheSide(2.2f, 0, -1);
+
+static cLightingSettings GetSettings(bool abSoftware, eShadowMapQuality aShadowQuality, eShadowMapResolution aShadowResolution)
+{
+	cLightingSettings settings;
+	settings.mbSoftwareRays = abSoftware;
+	settings.mShadowQuality = aShadowQuality;
+	settings.mShadowResolution = aShadowResolution;
+	return settings;
 }
+
+//----------------------------------------------------
+
+static void TestDark(cTestRoom& aRoom)
+{
+	for(int i=0; i<4; ++i)
+	{
+		aRoom.Begin();
+		aRoom.End(40/255.0f);
+		if(i==3) aRoom.Read("dark");
+		aRoom.Swap();
+	}
+	bool bSame = true;
+	for(size_t i=0; i<aRoom.mvPixels.size(); ++i) if(i%4 != 3 && aRoom.mvPixels[i] != 40) bSame = false;
+	Check(bSame, "nothing is added when there are no lights");
+}
+
+//----------------------------------------------------
+
+static void TestShadows(cTestRoom& aRoom)
+{
+	////////////////////////////
+	// Open floor, compared with the light calculated here
+	const cLightingLight light = cTestRoom::GetLight(gvLightPos, 1);
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(light);
+	aRoom.End();
+	aRoom.Read("open");
+	aRoom.Swap();
+	cVector3f vOpen = aRoom.GetColor(gvFloorUnderLight);
+	float fExpected = 0.6f * 0.9f * (1.0f - (3.2f*3.2f)/(8*8)) * 255;
+	printf("     floor is %.1f, direct light alone is %.1f\n", vOpen.x, fExpected);
+	Check(vOpen.x > fExpected - 2 && vOpen.x < fExpected * 1.4f, "brightness of the direct light");
+
+	////////////////////////////
+	// A cube between the light and the floor
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(light);
+	aRoom.AddCube(cVector3f(0,1.5f,-1), 1, true);
+	aRoom.End();
+	aRoom.Read("cube");
+	aRoom.Swap();
+	cVector3f vShadow = aRoom.GetColor(gvFloorUnderLight);
+	cVector3f vSide = aRoom.GetColor(gvFloorToTheSide);
+	printf("     under the cube %.1f, beside it %.1f\n", vShadow.x, vSide.x);
+	Check(vShadow.x < vOpen.x * 0.35f, "cube casts a shadow");
+	Check(vSide.x > vShadow.x * 2, "no shadow beside it");
+
+	////////////////////////////
+	// The same mesh somewhere else
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(light);
+	aRoom.AddCube(cVector3f(1.1f,1.6f,-1), 1, true);
+	aRoom.End();
+	aRoom.Read("moved");
+	aRoom.Swap();
+	Check(aRoom.GetColor(gvFloorUnderLight).x > vOpen.x * 0.8f && aRoom.GetColor(gvFloorToTheSide).x < vSide.x * 0.5f, "shadow follows the object in the same frame");
+
+	////////////////////////////
+	// Objects that do not cast shadows
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(light);
+	aRoom.AddCube(cVector3f(0,1.5f,-1), 1, false);
+	aRoom.End();
+	aRoom.Read("nocast");
+	aRoom.Swap();
+	Check(aRoom.GetColor(gvFloorUnderLight).x > vOpen.x * 0.8f, "object without shadows does not cast any");
+
+	////////////////////////////
+	// Strength, used to fade out shadows
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(cTestRoom::GetLight(gvLightPos, 0.5f));
+	aRoom.AddCube(cVector3f(0,1.5f,-1), 1, true);
+	aRoom.End();
+	aRoom.Read("half");
+	aRoom.Swap();
+	float fHalf = aRoom.GetColor(gvFloorUnderLight).x;
+	Check(fHalf > vShadow.x + 20 && fHalf < vOpen.x - 20, "shadow with half strength");
+
+	////////////////////////////
+	// Lamp right around the light
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(light);
+	aRoom.AddCube(gvLightPos, 0.14f, true);
+	aRoom.End();
+	aRoom.Read("lamp");
+	aRoom.Swap();
+	Check(aRoom.GetColor(gvFloorUnderLight).x > vOpen.x * 0.8f, "a lamp does not block its own light");
+}
+
+//----------------------------------------------------
+
+static void TestAnimation(cTestRoom& aRoom, bool abSoftware)
+{
+	//The vertices move out to the side and back, the matrix is the same all the time. More frames than there are refits in a row.
+	const cLightingLight light = cTestRoom::GetLight(gvLightPos, 1);
+	std::vector<float> vOriginal = aRoom.mvCube;
+	bool bOk = true;
+	for(int i=1; i<=150; ++i)
+	{
+		const bool bAside = (i/5) % 2 == 1;
+		for(size_t v=0; v<vOriginal.size(); v+=3) aRoom.mvCube[v] = vOriginal[v] + (bAside ? 3.5f : 0.0f);
+
+		aRoom.Begin();
+		aRoom.mpLighting->AddShadowLight(light);
+		aRoom.AddCube(cVector3f(0,1.5f,-1), 1, true, i);
+		aRoom.End();
+		if(i % 5 == 0)
+		{
+			aRoom.Read("animation");
+			bool bShadow = aRoom.GetColor(gvFloorUnderLight).x < 60;
+			//Animated objects are not used at all in software
+			if(bShadow != (abSoftware ? false : bAside==false)) bOk = false;
+		}
+		aRoom.Swap();
+	}
+	aRoom.mvCube = vOriginal;
+	Check(bOk, "shadow of an animated mesh");
+}
+
+//----------------------------------------------------
+
+static void TestSoftEdges(cTestRoom& aRoom, bool abSoftware)
+{
+	for(int lQuality=0; lQuality<eShadowMapQuality_LastEnum; ++lQuality)
+	for(int lResolution=0; lResolution<eShadowMapResolution_LastEnum; ++lResolution)
+	{
+		aRoom.SetSettings(GetSettings(abSoftware, (eShadowMapQuality)lQuality, (eShadowMapResolution)lResolution));
+		aRoom.Begin();
+		aRoom.mpLighting->AddShadowLight(cTestRoom::GetLight(gvLightPos, 1));
+		aRoom.AddCube(cVector3f(0,1.5f,-1), 1, true);
+		aRoom.End();
+		aRoom.Read("soft" + cString::ToString(lQuality) + cString::ToString(lResolution));
+		aRoom.Swap();
+
+		//Along the floor from the middle of the shadow and out
+		int lBetween = 0;
+		for(float fX=0; fX<2.2f; fX+=0.04f)
+		{
+			float fLight = aRoom.GetColor(cVector3f(fX, 0, -1), 0).x;
+			if(fLight > 55 && fLight < 85) ++lBetween;
+		}
+		printf("     shadow quality %d, resolution %d: %d steps in the edge\n", lQuality, lResolution, lBetween);
+		char sText[128];
+		sprintf(sText, "shadow edge with quality %d and resolution %d", lQuality, lResolution);
+		//The edge is 3 to 4 pixels wide here. Less resolution makes it softer, also for hard shadows.
+		Check(lQuality > 0 ? lBetween >= 2 : (lResolution < 2 || lBetween <= 1), sText);
+	}
+}
+
+//----------------------------------------------------
+
+static void TestIndirect(cTestRoom& aRoom, bool abSoftware)
+{
+	////////////////////////////
+	// A light that the normal renderer draws, so all that is added is indirect light. It shines on the red wall.
+	aRoom.SetSettings(GetSettings(abSoftware, eShadowMapQuality_Medium, eShadowMapResolution_Medium));
+	cLightingLight light = cTestRoom::GetLight(cVector3f(-3,2,-1), 0);
+	float fMin = 1000, fMax = 0;
+	for(int i=0; i<200; ++i)
+	{
+		aRoom.Begin();
+		aRoom.mpLighting->AddLight(light);
+		aRoom.End();
+		if(i >= 100 && i % 10 == 0)
+		{
+			aRoom.Read("indirect");
+			fMin = cMath::Min(fMin, aRoom.GetAverage());
+			fMax = cMath::Max(fMax, aRoom.GetAverage());
+		}
+		aRoom.Swap();
+	}
+	cVector3f vLeft = aRoom.GetColor(cVector3f(-3.5f,0,-1), 4);
+	printf("     floor at the red wall %.1f %.1f %.1f, average %.2f to %.2f\n", vLeft.x, vLeft.y, vLeft.z, fMin, fMax);
+	Check(vLeft.x > 3 && vLeft.x > vLeft.z * 1.5f, "red wall colors the floor");
+	Check(fMax - fMin < 0.05f * fMax + 0.1f, "indirect light is stable");
+
+	////////////////////////////
+	// The grid wraps around in memory. After a walk through the room all is as before.
+	const float fBefore = aRoom.GetAverage();
+	const std::vector<unsigned char> vBefore = aRoom.mvPixels;
+	const cVector3f vCamera = aRoom.mScene.mvCamera;
+	for(int i=0; i<400; ++i)
+	{
+		aRoom.mScene.mvCamera = vCamera + cVector3f(sinf(i*kPif/200)*40, sinf(i*kPif/100)*9, sinf(i*kPif/200)*-25);
+		if(i==399) aRoom.mScene.mvCamera = vCamera;
+		aRoom.Begin();
+		aRoom.mpLighting->AddLight(light);
+		aRoom.End();
+		if(i==399) aRoom.Read("indirect_after_walk");
+		aRoom.Swap();
+	}
+	int lDifferent = 0;
+	for(size_t i=0; i<vBefore.size(); ++i) if(abs((int)vBefore[i] - (int)aRoom.mvPixels[i]) > 10) ++lDifferent;
+	printf("     average before %.2f and after %.2f, %d pixels are different\n", fBefore, aRoom.GetAverage(), lDifferent / 3);
+	Check(fabsf(aRoom.GetAverage() - fBefore) < fBefore * 0.12f && lDifferent < glSize*glSize/100, "indirect light after the grid has moved");
+
+	////////////////////////////
+	// Light turned off
+	for(int i=0; i<240; ++i)
+	{
+		aRoom.Begin();
+		aRoom.End();
+		if(i==239) aRoom.Read("indirect_off");
+		aRoom.Swap();
+	}
+	Check(aRoom.GetAverage() < 0.05f, "indirect light goes away with the light");
+
+	////////////////////////////
+	// A light on the other side of the wall
+	for(int i=0; i<60; ++i)
+	{
+		aRoom.Begin();
+		aRoom.mpLighting->AddLight(cTestRoom::GetLight(cVector3f(-6.5f,2,-1), 0));
+		aRoom.End();
+		if(i==59) aRoom.Read("indirect_outside");
+		aRoom.Swap();
+	}
+	printf("     average with a light outside of the room %.2f\n", aRoom.GetAverage());
+	Check(aRoom.GetAverage() < 0.3f, "indirect light does not go through walls");
+}
+
+//----------------------------------------------------
+
+static void TestQuality(cTestRoom& aRoom, bool abSoftware)
+{
+	float vAverage[eLightingQuality_LastEnum] = {0};
+	for(int lQuality=0; lQuality<eLightingQuality_LastEnum; ++lQuality)
+	{
+		cLightingSettings settings;
+		settings.mbSoftwareRays = abSoftware;
+		settings.mQuality = (eLightingQuality)lQuality;
+		aRoom.SetSettings(settings);
+		if(lQuality==eLightingQuality_Off) Check(aRoom.mpLighting->IsActive()==false && aRoom.mpLighting->GetMaxShadowLights()==0, "lighting can be turned off");
+		for(int i=0; i<100; ++i)
+		{
+			aRoom.Begin();
+			aRoom.mpLighting->AddLight(cTestRoom::GetLight(gvLightPos, 0));
+			aRoom.End();
+			if(i==99) aRoom.Read("quality" + cString::ToString(lQuality));
+			aRoom.Swap();
+		}
+		vAverage[lQuality] = aRoom.GetAverage();
+	}
+	printf("     average light: off %.2f, low %.2f, medium %.2f, high %.2f\n", vAverage[0], vAverage[1], vAverage[2], vAverage[3]);
+	Check(vAverage[0]==0 && vAverage[2] > 1, "light is only added when turned on");
+	//The grid of the lowest level does not reach the end of the room
+	Check(fabsf(vAverage[1]-vAverage[3]) < vAverage[3]*0.35f && fabsf(vAverage[2]-vAverage[3]) < vAverage[3]*0.2f, "all quality levels give about the same light");
+
+	cLightingSettings settings;
+	settings.mbSoftwareRays = abSoftware;
+	settings.mbShadows = false;
+	aRoom.mpLighting->SetSettings(settings);
+	Check(aRoom.mpLighting->IsActive() && aRoom.mpLighting->GetMaxShadowLights()==0, "shadows can be turned off");
+}
+
+//----------------------------------------------------
 
 int main(int argc, char *argv[])
 {
 	SetLogFile(_W("vulkan_lighting_test.log"));
 
-	cVulkanDevice device;
-	cVulkanDeviceSettings settings;
-	settings.mbValidation = true;
-	if(device.Init(settings)==false)
+	cLowLevelGraphicsVulkan *pGfx = hplNew(cLowLevelGraphicsVulkan, ());
+	if(pGfx->InitOffscreen(64, 64, true)==false)
 	{
-		printf("FAIL device init\n");
+		printf("FAIL init\n");
 		return 1;
 	}
 
-	cVulkanLighting lighting;
-	Check(lighting.Init(&device), "lighting init");
-	Check(lighting.IsAvailable(), "lighting available");
-
-	VkCommandBuffer cmd = device.BeginFrame();
-	(void)cmd;
-	lighting.BeginFrame();
-	Check(lighting.GetLightCount()==0, "light count starts at zero");
-
-	cLightingLight lightA = MakeLight(1.0f, 10.0f, 1.0f, 0.5f, 0.25f);
-	cLightingLight lightB = MakeLight(-4.0f, 6.0f, 0.2f, 0.4f, 0.8f);
-	lighting.AddLight(lightA);
-	lighting.AddLight(lightB);
-	Check(lighting.GetLightCount()==2, "two lights added");
-
-	const cLightingLight *pData = lighting.GetLightData();
-	bool bPacketsOk = pData != NULL &&
-						memcmp(&pData[0], &lightA, sizeof(cLightingLight))==0 &&
-						memcmp(&pData[1], &lightB, sizeof(cLightingLight))==0;
-	Check(bPacketsOk, "light packets uploaded to mapped buffer");
-	Check(lighting.GetLightBuffer()!=VK_NULL_HANDLE, "light buffer exists");
-	Check(lighting.GetFrameBuffer()!=VK_NULL_HANDLE, "frame buffer exists");
-
-	//Overflow is clamped, never written past the end.
-	lighting.BeginFrame();
-	for(int i=0; i<cVulkanLighting::klMaxLights + 32; ++i)
 	{
-		cLightingLight light = MakeLight((float)i, 1.0f, 1.0f, 1.0f, 1.0f);
-		lighting.AddLight(light);
+		cTestRoom room(pGfx);
+		if(argc > 1) room.msFolder = argv[1];
+
+		std::vector<unsigned char> vHardwarePixels;
+		for(int lSoftware = pGfx->GetDevice()->GetRayQuerySupported() ? 0 : 1; lSoftware<2; ++lSoftware)
+		{
+			const bool bSoftware = lSoftware==1;
+			printf("\nRays in %s\n", bSoftware ? "software" : "hardware");
+			room.msPrefix = bSoftware ? "sw_" : "hw_";
+
+			room.SetSettings(GetSettings(bSoftware, eShadowMapQuality_Medium, eShadowMapResolution_High));
+			TestDark(room);
+			TestShadows(room);
+			TestAnimation(room, bSoftware);
+			TestSoftEdges(room, bSoftware);
+			TestIndirect(room, bSoftware);
+			TestQuality(room, bSoftware);
+
+			////////////////////////////
+			// Same picture both ways
+			room.SetSettings(GetSettings(bSoftware, eShadowMapQuality_High, eShadowMapResolution_Medium));
+			for(int i=0; i<100; ++i)
+			{
+				room.Begin();
+				room.mpLighting->AddShadowLight(cTestRoom::GetLight(cVector3f(1,3.2f,-1), 1));
+				room.mpLighting->AddShadowLight(cTestRoom::GetLight(cVector3f(-3,1.5f,-3), 1));
+				room.AddCube(cVector3f(-0.5f,0.8f,-2), cVector3f(1,1.6f,0.6f), true);
+				room.End();
+				if(i==99) room.Read("final");
+				room.Swap();
+			}
+			if(bSoftware==false) vHardwarePixels = room.mvPixels;
+			else if(vHardwarePixels.empty()==false)
+			{
+				int lDifferent = 0;
+				for(size_t i=0; i<vHardwarePixels.size(); ++i) if(abs((int)vHardwarePixels[i] - (int)room.mvPixels[i]) > 12) ++lDifferent;
+				printf("     %d of %d values are different\n", lDifferent, (int)vHardwarePixels.size());
+				Check(lDifferent < (int)vHardwarePixels.size()/200, "software and hardware give the same picture");
+			}
+		}
 	}
-	Check(lighting.GetLightCount()==cVulkanLighting::klMaxLights, "light capacity clamps");
 
-	//Frame and G-buffer data
-	lighting.BeginFrame();
-	lighting.AddLight(lightA);
-	lighting.AddLight(lightB);
-
-	cLightingFrame frame;
-	memset(&frame, 0, sizeof(frame));
-	for(int i=0; i<16; ++i)
-	{
-		frame.mvView[i] = (float)(100 + i);
-		frame.mvProjection[i] = (float)(200 + i);
-	}
-	frame.mfNearPlane = 0.05f;
-	frame.mfFarPlane = 100.0f;
-	frame.mlScreenWidth = 1920;
-	frame.mlScreenHeight = 1080;
-
-	const iTexture *pTextures[4] = { NULL, NULL, NULL, NULL };
-	lighting.SetGBuffer(frame, pTextures, NULL, NULL);
-	Check(lighting.HasGBuffer(), "G-buffer frame accepted");
-
-	const float *pFrameFloats = (const float*)lighting.GetFrameData();
-	bool bViewOk = pFrameFloats != NULL;
-	for(int i=0; i<16 && bViewOk; ++i)
-	{
-		if(pFrameFloats[i] != frame.mvView[i] || pFrameFloats[16 + i] != frame.mvProjection[i]) bViewOk = false;
-	}
-	Check(bViewOk, "view and projection matrices stored");
-	Check(pFrameFloats!=NULL && pFrameFloats[32]==frame.mfNearPlane && pFrameFloats[33]==frame.mfFarPlane, "near and far planes stored");
-
-	const int *pFrameInts = pFrameFloats ? (const int*)(pFrameFloats + 34) : NULL;
-	Check(pFrameInts!=NULL && pFrameInts[0]==1920 && pFrameInts[1]==1080 && pFrameInts[2]==2,
-			"screen size and light count stored");
-
-	lighting.RenderFrame();
-	Check(lighting.WasRendered(), "RenderFrame marks the frame");
-
-	device.EndFrame();
-	device.WaitIdle();
-
-	////////////////////////////
-	// Static world geometry BVH
-	cLightingTriangle vGeometry[2];
-	memset(vGeometry, 0, sizeof(vGeometry));
-	vGeometry[0].mvP0[0] = -10.0f; vGeometry[0].mvP1[0] = 10.0f; vGeometry[0].mvP1[2] = 10.0f;
-	vGeometry[0].mvP2[0] = -10.0f; vGeometry[0].mvP2[2] = 10.0f;
-	vGeometry[1].mvP0[1] = 1.0f; vGeometry[1].mvP1[1] = 2.0f; vGeometry[1].mvP1[2] = 3.0f;
-
-	lighting.SetStaticGeometry(vGeometry, 2);
-	Check(lighting.GetStaticTriangleCount()==2, "static geometry triangle count");
-	Check(lighting.GetStaticBvh().GetNodeCount() > 0, "static geometry BVH nodes");
-	Check(lighting.GetStaticNodeBuffer()!=VK_NULL_HANDLE, "static geometry node buffer exists");
-	Check(lighting.GetStaticTriangleBuffer()!=VK_NULL_HANDLE, "static geometry triangle buffer exists");
-	if(device.GetRayQuerySupported())
-		Check(lighting.GetAccelHandle()!=VK_NULL_HANDLE, "static geometry acceleration structure exists");
-
-	lighting.SetStaticGeometry(vGeometry, 1);
-	Check(lighting.GetStaticTriangleCount()==1, "static geometry can be replaced");
-	lighting.SetStaticGeometry(NULL, 0);
-	Check(lighting.GetStaticTriangleCount()==0, "static geometry can be cleared");
-
-	//Dynamic geometry
-	lighting.SetStaticGeometry(vGeometry, 2);
-	lighting.SetDynamicGeometry(vGeometry, 1);
-	Check(lighting.GetDynamicTriangleCount()==1, "dynamic geometry triangle count");
-	Check(lighting.GetDynamicNodeBuffer()!=VK_NULL_HANDLE, "dynamic geometry node buffer exists");
-	Check(lighting.GetDynamicTriangleBuffer()!=VK_NULL_HANDLE, "dynamic geometry triangle buffer exists");
-	lighting.SetDynamicGeometry(vGeometry, 2);
-	Check(lighting.GetDynamicTriangleCount()==2, "dynamic geometry can be updated");
-	lighting.SetDynamicGeometry(NULL, 0);
-	Check(lighting.GetDynamicTriangleCount()==0, "dynamic geometry can be cleared");
-
-	lighting.Destroy();
-	int lValidationErrors = device.GetValidationErrorCount();
-	device.Destroy();
-
-	printf("Validation errors: %d\n", lValidationErrors);
+	int lValidationErrors = pGfx->GetDevice()->GetValidationErrorCount();
+	printf("\nValidation errors: %d\n", lValidationErrors);
 	Check(lValidationErrors==0, "no validation errors");
+	hplDelete(pGfx);
 
-	printf(glFailures==0 ? "ALL PASSED\n" : "%d FAILED\n", glFailures);
+	if(glFailures==0)	printf("ALL PASSED\n");
+	else				printf("%d FAILED\n", glFailures);
 	return glFailures==0 ? 0 : 1;
 }

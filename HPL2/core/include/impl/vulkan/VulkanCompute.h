@@ -50,6 +50,29 @@ namespace hpl {
 	//-----------------------------------------
 
 	/**
+	 * What the bindings of a pass are set to. A pass only uses those it has, so several can share the same object.
+	 */
+	class cVulkanComputeResources
+	{
+	friend class cVulkanCompute;
+	public:
+		static const int klMaxBindings = 24;
+
+		cVulkanComputeResources();
+
+		void SetBuffer(unsigned int alBinding, VkBuffer aBuffer, VkDeviceSize alOffset, VkDeviceSize alSize);
+		void SetImage(unsigned int alBinding, VkImageView aView, VkSampler aSampler=VK_NULL_HANDLE);
+		void SetAccelerationStructure(unsigned int alBinding, VkAccelerationStructureKHR aStructure);
+
+	private:
+		VkDescriptorBufferInfo mvBuffers[klMaxBindings];
+		VkDescriptorImageInfo mvImages[klMaxBindings];
+		VkAccelerationStructureKHR mvStructures[klMaxBindings];
+	};
+
+	//-----------------------------------------
+
+	/**
 	 * Engine-owned GLSL 450 compute pipeline on set 0. Descriptors are pushed with
 	 * VK_KHR_push_descriptor, the same way the graphics path binds its textures and uniforms.
 	 */
@@ -81,6 +104,12 @@ namespace hpl {
 		 */
 		bool Dispatch(	VkCommandBuffer aCmd, const VkWriteDescriptorSet *apWrites, int alWriteCount,
 						const void *apPushConstants, unsigned int alPushSize,
+						unsigned int alGroupX, unsigned int alGroupY=1, unsigned int alGroupZ=1);
+
+		/**
+		 * Same as above with the bindings of the pipeline taken from the resources. There are no push constants.
+		 */
+		bool Dispatch(	VkCommandBuffer aCmd, const cVulkanComputeResources& aResources,
 						unsigned int alGroupX, unsigned int alGroupY=1, unsigned int alGroupZ=1);
 
 	private:

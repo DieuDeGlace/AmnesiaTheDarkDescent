@@ -155,6 +155,10 @@ namespace hpl {
 		void DestroyAllEntities(tWorldDestroyAllFlag aFlags);
 
 		tString GetName(){ return msName;}
+		/**
+		 * Never used by another world, not even after this one is destroyed.
+		 */
+		unsigned int GetUniqueId(){ return mlUniqueId;}
 
 		bool CreateFromFile(tString asFile);
 
@@ -376,6 +380,8 @@ namespace hpl {
 		cSystem *mpSystem;
 		cAI *mpAI;
 		cHaptic *mpHaptic;
+
+		unsigned int mlUniqueId;
 
 		iPhysicsWorld *mpPhysicsWorld;
 		bool mbAutoDeletePhysicsWorld;

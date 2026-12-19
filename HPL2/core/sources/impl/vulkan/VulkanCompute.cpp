@@ -42,6 +42,15 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	cVulkanComputeResources::cVulkanComputeResources()
+	{
+		memset(mvBuffers, 0, sizeof(mvBuffers));
+		memset(mvImages, 0, sizeof(mvImages));
+		memset(mvStructures, 0, sizeof(mvStructures));
+	}
+
+	//-----------------------------------------------------------------------
+
 	cVulkanCompute::cVulkanCompute()
 	{
 		mpDevice = NULL;
@@ -62,6 +71,27 @@ namespace hpl {
 	//////////////////////////////////////////////////////////////////////////
 	// PUBLIC METHODS
 	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanComputeResources::SetBuffer(unsigned int alBinding, VkBuffer aBuffer, VkDeviceSize alOffset, VkDeviceSize alSize)
+	{
+		mvBuffers[alBinding].buffer = aBuffer;
+		mvBuffers[alBinding].offset = alOffset;
+		mvBuffers[alBinding].range = alSize;
+	}
+
+	void cVulkanComputeResources::SetImage(unsigned int alBinding, VkImageView aView, VkSampler aSampler)
+	{
+		mvImages[alBinding].imageView = aView;
+		mvImages[alBinding].sampler = aSampler;
+		mvImages[alBinding].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+	}
+
+	void cVulkanComputeResources::SetAccelerationStructure(unsigned int alBinding, VkAccelerationStructureKHR aStructure)
+	{
+		mvStructures[alBinding] = aStructure;
+	}
 
 	//-----------------------------------------------------------------------
 
@@ -247,6 +277,34 @@ namespace hpl {
 		}
 		vkCmdDispatch(aCmd, alGroupX, alGroupY, alGroupZ);
 		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanCompute::Dispatch(	VkCommandBuffer aCmd, const cVulkanComputeResources& aResources,
+									unsigned int alGroupX, unsigned int alGroupY, unsigned int alGroupZ)
+	{
+		VkWriteDescriptorSet vWrites[cVulkanComputeResources::klMaxBindings] = {};
+		VkWriteDescriptorSetAccelerationStructureKHR structureWrite = {};
+		for(size_t i=0; i<mvBindings.size(); ++i)
+		{
+			const unsigned int lBinding = mvBindings[i].mlBinding;
+			VkWriteDescriptorSet& write = vWrites[i];
+			write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			write.dstBinding = lBinding;
+			write.descriptorCount = 1;
+			write.descriptorType = mvBindings[i].mType;
+			write.pBufferInfo = &aResources.mvBuffers[lBinding];
+			write.pImageInfo = &aResources.mvImages[lBinding];
+			if(write.descriptorType == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
+			{
+				structureWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+				structureWrite.accelerationStructureCount = 1;
+				structureWrite.pAccelerationStructures = &aResources.mvStructures[lBinding];
+				write.pNext = &structureWrite;
+			}
+		}
+		return Dispatch(aCmd, vWrites, (int)mvBindings.size(), NULL, 0, alGroupX, alGroupY, alGroupZ);
 	}
 
 	//-----------------------------------------------------------------------

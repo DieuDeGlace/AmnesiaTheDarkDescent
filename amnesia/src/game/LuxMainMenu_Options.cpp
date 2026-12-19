@@ -61,6 +61,15 @@ static float GetAnisotropyFromIndex(int alX)
 
 //-----------------------------------------------------------------------
 
+//The language files that come with the game do not have the texts for the lighting option
+static tWString GetLightingText(const tString& asEntry, const tWString& asDefault)
+{
+	const tWString& sText = kTranslate("OptionsMenu", asEntry);
+	return sText == _W("") ? asDefault : sText;
+}
+
+//-----------------------------------------------------------------------
+
 static int GetIndexFromSSAOSamples(int alX)
 {
 	if(alX <= 4) return 0;
@@ -797,6 +806,25 @@ void cLuxMainMenu_Options::AddAdvancedGfxOptions(cWidgetDummy* apDummy)
 		// World Reflection Active
 		mpChBWorldReflection = mpGuiSet->CreateWidgetCheckBox(vPosInGroup, 0, kTranslate("OptionsMenu","WorldReflection") + _W(" (") + kTranslate("OptionsMenu", "Water")+_W(")"), pGroup);
 		SetUpInput(NULL, mpChBWorldReflection, false, kTranslate("OptionsMenu","WorldReflectionTip"));
+
+		vPosInGroup.x += fItemSep;
+
+		///////////////////////////
+		// Lighting, only there if the renderer has it
+		pLabel = mpGuiSet->CreateWidgetLabel(vPosInGroup, -1, GetLightingText("Lighting", _W("Lighting")), pGroup);
+		mpCBLighting = mpGuiSet->CreateWidgetComboBox(cVector3f(0,pLabel->GetSize().y+5,0), cVector2f(100,25), _W(""), pLabel);
+		SetUpInput(pLabel, mpCBLighting, false, GetLightingText("LightingTip", _W("Quality of light that bounces off walls and objects.")));
+
+		mpCBLighting->AddItem(kTranslate("Launcher","Off"));
+		mpCBLighting->AddItem(kTranslate("OptionsMenu","Low"));
+		mpCBLighting->AddItem(kTranslate("OptionsMenu","Medium"));
+		mpCBLighting->AddItem(kTranslate("OptionsMenu","High"));
+
+		if(gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetLighting() == NULL)
+		{
+			pLabel->SetVisible(false);
+			pLabel->SetEnabled(false);
+		}
 	}
 
 
@@ -811,7 +839,7 @@ void cLuxMainMenu_Options::AddAdvancedGfxOptions(cWidgetDummy* apDummy)
 
 	mpChBSSAO; mpCBSSAOSamples; mpCBSSAOResolution;
 	
-	mpChEdgeSmooth;  mpChBWorldReflection;
+	mpChEdgeSmooth;  mpChBWorldReflection; mpCBLighting;
 	mpChBRefraction;
 
 	{
@@ -894,6 +922,16 @@ void cLuxMainMenu_Options::AddAdvancedGfxOptions(cWidgetDummy* apDummy)
 		mpChBWorldReflection->SetFocusNavigation(eUIArrow_Down, mpChBRefraction);
 
 		mpChBRefraction->SetFocusNavigation(eUIArrow_Up, mpChEdgeSmooth);
+
+		if(gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetLighting())
+		{
+			mpCBSSAOResolution->SetFocusNavigation(eUIArrow_Down, mpCBLighting);
+			mpChBWorldReflection->SetFocusNavigation(eUIArrow_Right, mpCBLighting);
+
+			mpCBLighting->SetFocusNavigation(eUIArrow_Up, mpCBSSAOResolution);
+			mpCBLighting->SetFocusNavigation(eUIArrow_Left, mpChBWorldReflection);
+			mpCBLighting->SetFocusNavigation(eUIArrow_Down, mpChBRefraction);
+		}
 	}
 }
 
@@ -1243,6 +1281,12 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 		}
 
 		/////////////////////////
+		// Lighting
+		{
+			mpCBLighting->SetSelectedItem(aObj.GetVarInt("LightingQuality"), true, false);
+		}
+
+		/////////////////////////
 		// SSAO
 		{
 			
@@ -1466,6 +1510,9 @@ void cLuxMainMenu_Options::ApplyChanges()
 		// Water
 		pCfgHdr->mbWorldReflection = mpChBWorldReflection->IsChecked();
 		pCfgHdr->mbRefraction = mpChBRefraction->IsChecked();
+
+		// Lighting
+		pCfgHdr->mlLightingQuality = mpCBLighting->GetSelectedItem();
 
 		//Update the viewport stuff
 		gpBase->mpMapHandler->UpdateViewportRenderProperties();
@@ -1774,6 +1821,10 @@ void cLuxMainMenu_Options::DumpInitialValues(cResourceVarsObject &aObj)
 		// Water
 		aObj.AddVarBool("WorldReflection", gpBase->mpConfigHandler->mbWorldReflection);
 		aObj.AddVarBool("Refraction", gpBase->mpConfigHandler->mbRefraction);
+
+		/////////////////////////
+		// Lighting
+		aObj.AddVarInt("LightingQuality", gpBase->mpConfigHandler->mlLightingQuality);
 		
 		/////////////////////////
 		// SSAO
@@ -1869,6 +1920,10 @@ void cLuxMainMenu_Options::DumpCurrentValues(cResourceVarsObject &aObj)
 		// Water
 		aObj.AddVarBool("WorldReflection", mpChBWorldReflection->IsChecked());
 		aObj.AddVarBool("Refraction", mpChBRefraction->IsChecked());
+
+		/////////////////////////
+		// Lighting
+		aObj.AddVarInt("LightingQuality", mpCBLighting->GetSelectedItem());
 		
 		/////////////////////////
 		// SSAO

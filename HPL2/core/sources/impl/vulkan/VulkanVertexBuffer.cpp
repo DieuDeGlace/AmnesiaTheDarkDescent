@@ -111,6 +111,8 @@ namespace hpl {
 	{
 		if(mbCompiled==false) return;
 
+		if(aTypes & eVertexElementFlag_Position) ++mlPositionUpdateCount;
+
 		if(IsStatic())
 		{
 			//A new buffer, draws already recorded keep the old one until the GPU is done

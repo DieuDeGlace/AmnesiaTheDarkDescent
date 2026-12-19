@@ -24,22 +24,47 @@
 
 #include "graphics/Lighting.h"
 #include "impl/vulkan/VulkanDevice.h"
-#include "impl/vulkan/VulkanBvh.h"
-#include "impl/vulkan/VulkanRayTracing.h"
 #include "impl/vulkan/VulkanCompute.h"
+#include "impl/vulkan/VulkanLightingScene.h"
+
+#include <vector>
 
 namespace hpl {
 
+	class cLowLevelGraphicsVulkan;
+	class cVulkanTexture;
+
 	//-----------------------------------------
 
-	class cVulkanDevice;
-	class cLowLevelGraphicsVulkan;
+	enum eLightingPass
+	{
+		eLightingPass_Geometry,			//Acceleration structures
+		eLightingPass_Probes,			//Light that reaches the probes
+		eLightingPass_Shadows,			//Shadow rays and filtering
+		eLightingPass_Compose,			//Adds the result to the screen
+		eLightingPass_LastEnum,
+	};
+
+	//-----------------------------------------
+
+	class cVulkanLightingImage
+	{
+	public:
+		cVulkanLightingImage() : mImage(VK_NULL_HANDLE), mView(VK_NULL_HANDLE), mpAlloc(NULL) {}
+
+		VkImage mImage;
+		VkImageView mView;
+		void *mpAlloc;
+	};
 
 	//-----------------------------------------
 
 	/**
-	 * Vulkan implementation of the engine lighting layer. M1 stores the per-frame light packets,
-	 * camera frame data and G-buffer references; the GI/ray tracing passes attach to RenderFrame.
+	 * Indirect light from a grid of probes that follows the camera, and ray traced shadows for point lights.
+	 *
+	 * A few probes are updated each frame with rays against cVulkanLightingScene. The grid is stored in 3D textures
+	 * that wrap around, so when it moves only the probes that are new need to be filled in at once.
+	 * Shadow rays are traced in a resolution set by the options, then filtered, and all light is added in one last pass.
 	 */
 	class cVulkanLighting : public iLighting
 	{
@@ -47,164 +72,103 @@ namespace hpl {
 		cVulkanLighting();
 		~cVulkanLighting();
 
-		bool Init(cVulkanDevice *apDevice);
-
-		/**
-		 * Creates the GI compute pipelines (shader compiler on the low level graphics). Optional:
-		 * without it RenderFrame stays a no-op.
-		 */
-		bool InitCompute(cLowLevelGraphicsVulkan *apGfx);
+		bool Init(cLowLevelGraphicsVulkan *apGfx, cVulkanDevice *apDevice);
 		void Destroy();
 
 		/////////////// iLighting ///////////////
 
-		bool IsAvailable() override;
-		bool SupportsRayTracedPointLights() override;
-		void SetPointFalloffTexture(iTexture *apTexture) override;
-		void BeginFrame() override;
-		void AddLight(const cLightingLight &aLight) override;
-		void SetStaticGeometry(const cLightingTriangle *apTriangles, int alTriangleCount) override;
-		void SetDynamicGeometry(const cLightingTriangle *apTriangles, int alTriangleCount) override;
-		void SetGBuffer(	const cLightingFrame &aFrame,
-							const iTexture *apGBufferTextures[4],
-							iFrameBuffer *apGBufferFrameBuffer,
-							iFrameBuffer *apAccumBuffer) override;
-		void RenderFrame() override;
+		void SetSettings(const cLightingSettings& aSettings);
+		const cLightingSettings& GetSettings(){ return mSettings;}
 
-		/////////////// For tests and upcoming passes ///////////////
+		bool IsActive();
+		float GetRange();
+		int GetMaxShadowLights();
 
-		static const int klMaxLights = 1024;
+		void SetStaticGeometry(const cLightingTriangle *apTriangles, int alTriangleNum);
 
-		//World-space irradiance probe grid (SH L1), centered on the camera cell.
-		//These are the maximum grid dimensions (quality preset "high"); the active preset
-		//dims are smaller and passed to the shaders through the push constants.
-		static const int klProbeGridX = 16;
-		static const int klProbeGridY = 10;
-		static const int klProbeGridZ = 16;
-		static const int klProbeCount = klProbeGridX * klProbeGridY * klProbeGridZ;
-		static const float kfProbeSpacing;
+		void BeginFrame();
+		void AddObject(const cLightingMesh& aMesh, const cMatrixf& a_mtxWorld, bool abCastShadows);
+		void AddLight(const cLightingLight& aLight);
+		void AddShadowLight(const cLightingLight& aLight);
 
-		int GetLightCount(){ return mlLightCount; }
-		int GetFrameIndex(){ return mlFrameIndex; }
-		bool HasGBuffer(){ return mbHasGBuffer; }
-		bool WasRendered(){ return mbFrameRendered; }
+		void RenderFrame(	const cLightingFrame& aFrame, iTexture *apGBufferTextures[4],
+							iTexture *apFalloffMap, iFrameBuffer *apAccumBuffer);
 
-		VkBuffer GetLightBuffer(){ return mbInitialized ? mvLightBuffer[mlFrameIndex] : VK_NULL_HANDLE; }
-		VkBuffer GetFrameBuffer(){ return mbInitialized ? mvFrameBuffer[mlFrameIndex] : VK_NULL_HANDLE; }
-		const cLightingLight* GetLightData(){ return (mbInitialized && mvpLightData[mlFrameIndex]) ? mvpLightData[mlFrameIndex] : NULL; }
-		const void* GetFrameData(){ return (mbInitialized && mvpFrameData[mlFrameIndex]) ? mvpFrameData[mlFrameIndex] : NULL; }
-		const iTexture* GetGBufferTexture(int alIdx){ return (alIdx>=0 && alIdx<4) ? mpGBufferTextures[alIdx] : NULL; }
+		/////////////// Information ///////////////
 
-		int GetStaticTriangleCount(){ return mStaticBvh.GetTriangleCount(); }
-		const cVulkanBvh& GetStaticBvh(){ return mStaticBvh; }
-		VkBuffer GetStaticNodeBuffer(){ return mVNodeBuffer; }
-		VkBuffer GetStaticTriangleBuffer(){ return mVTriangleBuffer; }
-		VkAccelerationStructureKHR GetAccelHandle(){ return mAccelStructure.GetHandle(); }
-		VkBuffer GetProbeBuffer(){ return mVProbeBuffer; }
-		bool IsGiReady(){ return mbComputeReady; }
-
-		int GetDynamicTriangleCount(){ return mlDynamicTriangleCount; }
-		VkBuffer GetDynamicNodeBuffer(){ return mVNodeBufferDyn; }
-		VkBuffer GetDynamicTriangleBuffer(){ return mVTriangleBufferDyn; }
+		cVulkanLightingScene* GetScene(){ return &mScene;}
+		/**
+		 * Average GPU time in milliseconds since the static geometry was set, 0 if the GPU has no timers.
+		 */
+		float GetPassTime(eLightingPass aPass);
 
 	private:
-		bool EnsureGiTargets(int alWidth, int alHeight);
-		bool EnsureShadowMaskTargets(int alWidth, int alHeight);
+		bool CreatePasses();
+		bool CreatePass(cVulkanCompute& aPass, const char *asName, const char **apParts, int alPartNum, const int *apBindings, int alBindingNum);
+		void DestroyPasses();
 
-		cVulkanDevice *mpDevice;
+		/**
+		 * Creates the images that are missing. They are cleared or written before use, so this can be done at any time.
+		 */
+		bool CreateProbeImages(VkCommandBuffer aCmd);
+		bool CreateShadowImages(VkCommandBuffer aCmd, int alWidth, int alHeight);
+		bool CreateImage(VkCommandBuffer aCmd, cVulkanLightingImage& aImage, int alWidth, int alHeight, int alDepth, VkFormat aFormat);
+		void DestroyImage(cVulkanLightingImage& aImage);
 
-		VkBuffer mvLightBuffer[kVulkanMaxFramesInFlight];
-		void *mvpLightAlloc[kVulkanMaxFramesInFlight];
-		cLightingLight *mvpLightData[kVulkanMaxFramesInFlight];
+		/**
+		 * Moves the grid to the camera and makes a list of the probes to update this frame.
+		 */
+		void UpdateProbeGrid(const float *apCameraPos);
 
-		VkBuffer mvFrameBuffer[kVulkanMaxFramesInFlight];
-		void *mvpFrameAlloc[kVulkanMaxFramesInFlight];
-		unsigned char *mvpFrameData[kVulkanMaxFramesInFlight];
+		/**
+		 * The view to use in a compute shader, NULL if the format is not supported.
+		 */
+		VkImageView GetStorageView(iTexture *apTexture);
+		bool SetFrameResources(	cVulkanComputeResources& aResources, const cLightingFrame& aFrame, iTexture *apGBufferTextures[4],
+								iTexture *apFalloffMap, iFrameBuffer *apAccumBuffer);
+		bool UploadFrameData(cVulkanComputeResources& aResources, const cLightingFrame& aFrame, bool abHasSpecularMap);
 
-		cVulkanBvh mStaticBvh;
-		VkBuffer mVNodeBuffer;
-		void *mpVNodeAlloc;
-		VkBuffer mVTriangleBuffer;
-		void *mpVTriangleAlloc;
-		VkDeviceSize mlNodeBytes;
-		VkDeviceSize mlTriangleBytes;
-		cVulkanAccelStructure mAccelStructure;
-
-		cVulkanBvh mDynamicBvh;
-		VkBuffer mVNodeBufferDyn;
-		void *mpVNodeAllocDyn;
-		void *mpVNodeDataDyn;
-		VkBuffer mVTriangleBufferDyn;
-		void *mpVTriangleAllocDyn;
-		void *mpVTriangleDataDyn;
-		VkDeviceSize mlNodeBytesDyn;
-		VkDeviceSize mlTriangleBytesDyn;
-		VkDeviceSize mlNodeCapacityDyn;
-		VkDeviceSize mlTriangleCapacityDyn;
-		int mlDynamicTriangleCount;
-		int mlPrevDynamicTriCount;
-		bool mbHardwareDynamicOk;
-		bool mbDynamicWarned;
+		void ReadTimers();
+		void LogTimers();
+		void WriteTimer(VkCommandBuffer aCmd, int alIdx);
 
 		cLowLevelGraphicsVulkan *mpGfx;
-		cVulkanCompute mProbeSoftware;
-		cVulkanCompute mProbeHardware;
-		cVulkanCompute mGather;
-		cVulkanCompute mUpsample;
-		cVulkanCompute mDirectShadows;
-		cVulkanCompute mPointShadowMaskSw;
-		cVulkanCompute mDirectShadowsSw;
-		const iTexture *mpFalloffTexture;
-		bool mbDirectShadowEnabled;
-		bool mbDirectShadowHardware;
-		bool mbDirectShadowSoftware;
-		int mlShadowMaskScale;
-		int mlShadowMaskWidth;
-		int mlShadowMaskHeight;
-		VkImage mShadowMaskImage;
-		void *mpShadowMaskAlloc;
-		VkImageView mShadowMaskView;
-		bool mbHasExtraGBuffer;
-		bool mbComputeReady;
-		bool mbHardwareProbeReady;
-		bool mbGiFormatWarned;
-		VkBuffer mVProbeBuffer;
-		void *mpProbeAlloc;
+		cVulkanDevice *mpDevice;
+		cLightingSettings mSettings;
+		bool mbReady;
+		bool mbFormatWarned;
 
-		//Probe field as four hardware-filtered 3D textures (SH L1 coefficients, RGBA16F)
-		VkImage mvProbeImage[4];
-		void *mvpProbeImageAlloc[4];
-		VkImageView mvProbeImageView[4];
+		cVulkanLightingScene mScene;
+		std::vector<cLightingLight> mvLights;
+		std::vector<cLightingLight> mvShadowLights;
+
+		cVulkanCompute mProbePass;
+		cVulkanCompute mShadowPass;
+		cVulkanCompute mShadowFilterPass;
+		cVulkanCompute mComposePass;
+
+		////////////////////////////
+		// Probe grid
+		cVulkanLightingImage mvProbeImages[4];
 		VkSampler mProbeSampler;
+		int mvProbeBase[3];					//Cell of the first probe
+		bool mbResetProbes;
+		int mlNextProbe;					//Where to continue with the updates next frame
+		std::vector<int> mvProbeUpdates;	//4 for each: cell and if it is new
 
-		//Low resolution indirect buffer: RGB indirect, A normalized linear depth
-		VkImage mGiImage;
-		void *mpGiImageAlloc;
-		VkImageView mGiImageView;
-		int mlGiWidth;
-		int mlGiHeight;
-		int mlGatherScale;
+		////////////////////////////
+		// Shadows, straight from the rays and filtered
+		cVulkanLightingImage mShadowImage;
+		cVulkanLightingImage mFilteredShadowImage;
+		int mlShadowWidth;
+		int mlShadowHeight;
 
-		//GI quality preset: grid dims, rays per probe and probe update amortization
-		int mlProbeDimX;
-		int mlProbeDimY;
-		int mlProbeDimZ;
-		int mlProbeRays;
-		int mlProbeUpdateStride;
-		int mlProbeUpdateOffset;
-		int mlPrevBaseCell[3];
-		bool mbHasPrevBaseCell;
-		bool mbForceFullProbeUpdate;
-
-		int mlFrameIndex;
-		int mlLightCount;
-		bool mbInitialized;
-		bool mbHasGBuffer;
-		bool mbFrameRendered;
-
-		const iTexture *mpGBufferTextures[4];
-		iFrameBuffer *mpGBufferFrameBuffer;
-		iFrameBuffer *mpAccumBuffer;
+		////////////////////////////
+		// GPU timers
+		VkQueryPool mvTimerPools[kVulkanMaxFramesInFlight];
+		bool mvTimersWritten[kVulkanMaxFramesInFlight];
+		double mvPassTimes[eLightingPass_LastEnum];
+		int mlTimedFrames;
 	};
 
 	//-----------------------------------------

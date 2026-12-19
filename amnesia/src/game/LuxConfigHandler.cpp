@@ -96,6 +96,10 @@ void cLuxConfigHandler::LoadMainConfig()
 	mbShadowsActive =	gpBase->mpMainConfig->GetBool("Graphics", "ShadowsActive", true);
 	mlShadowQuality =	gpBase->mpMainConfig->GetInt("Graphics", "ShadowQuality", eShadowMapQuality_Medium);
 	mlShadowRes =		gpBase->mpMainConfig->GetInt("Graphics", "ShadowResolution", eShadowMapResolution_High);
+
+	// Lighting
+	mlLightingQuality =	gpBase->mpMainConfig->GetInt("Graphics", "LightingQuality", eLightingQuality_Medium);
+	mlLightingQuality =	cMath::Clamp(mlLightingQuality, 0, eLightingQuality_LastEnum-1);
 	
 	// Misc
 	mbWorldReflection = gpBase->mpMainConfig->GetBool("Graphics", "WorldReflection", true);
@@ -160,7 +164,6 @@ void cLuxConfigHandler::SaveMainConfig()
 	cRenderSettings* pRenderSettings = gpBase->mpMapHandler->GetViewport()->GetRenderSettings();
 
 	gpBase->mpMainConfig->SetFloat("Graphics","Gamma",gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetGammaCorrection());
-	gpBase->mpMainConfig->SetInt("Graphics","GBufferType", cRendererDeferred::GetGBufferType());
 	gpBase->mpMainConfig->SetInt("Graphics","NumOfGBufferTextures", cRendererDeferred::GetNumOfGBufferTextures());
 	
 	gpBase->mpMainConfig->SetBool("Graphics", "OcclusionTestLights", mbOcclusionTestLights);
@@ -179,6 +182,7 @@ void cLuxConfigHandler::SaveMainConfig()
 	gpBase->mpMainConfig->SetBool("Graphics", "ShadowsActive", mbShadowsActive);
 	gpBase->mpMainConfig->SetInt("Graphics","ShadowQuality", mlShadowQuality);
 	gpBase->mpMainConfig->SetInt("Graphics","ShadowResolution", mlShadowRes);
+	gpBase->mpMainConfig->SetInt("Graphics","LightingQuality", mlLightingQuality);
 
 	gpBase->mpMainConfig->SetInt("Graphics","ParallaxQuality", mlParallaxQuality);
 	gpBase->mpMainConfig->SetBool("Graphics", "ParallaxEnabled", mbParallaxEnabled);

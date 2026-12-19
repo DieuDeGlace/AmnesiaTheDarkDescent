@@ -17,21 +17,21 @@
  * along with Amnesia: The Dark Descent.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-//Milestone 2 test: static BVH builder, CPU reference trace, software traversal compute shader
-//and, when the device supports it, hardware ray query on the same scene.
+//Ray test: traces random rays against static geometry and moved, scaled and mirrored objects with the same shader code
+//as the lighting, and compares with a test of every triangle on the CPU. Hardware (if there is any) and software.
 //Offscreen, no window. Run with no arguments. Exit code 0 = pass.
 
 #include "impl/vulkan/VulkanDevice.h"
 #include "impl/vulkan/VulkanShaderCompiler.h"
 #include "impl/vulkan/VulkanCompute.h"
-#include "impl/vulkan/VulkanBvh.h"
-#include "impl/vulkan/VulkanRayTracing.h"
+#include "impl/vulkan/VulkanLightingScene.h"
+#include "impl/vulkan/VulkanLightingShaders.h"
 
+#include "math/Math.h"
 #include "system/LowLevelSystem.h"
 
-#include <vma/vk_mem_alloc.h>
-#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -49,177 +49,262 @@ static void Check(bool abX, const char *asWhat)
 	if(abX==false) ++glFailures;
 }
 
+//////////////////////////////////////////////////////////////////////////
+// SCENE
+//////////////////////////////////////////////////////////////////////////
+
+struct cTestTriangle
+{
+	cVector3f mvP[3];
+	cVector3f mvNormal;
+	bool mbCastShadows;
+};
+
 struct cTestRay
 {
-	float mvOrigin[4];	//xyz, w tmax
-	float mvDir[4];		//xyz, w unused
+	float mvOrigin[4];	//w max distance
+	float mvDir[4];
 };
 
-struct cTestHit
+struct cTestResult
 {
-	float mfT;			//-1 miss
-	int mlTriangle;
-	float mfPad[2];
+	float mvNormal[3];
+	float mfT;			//-1 if nothing was hit
+	float mvAlbedo[3];
+	float mfShadow;		//1 if something that casts shadows was hit
 };
 
-static cVulkanBvhTriangle MakeTriangle(float x0, float y0, float z0,
-										float x1, float y1, float z1,
-										float x2, float y2, float z2)
+static float Rand(float afMin, float afMax){ return afMin + (afMax - afMin) * (float)rand() / (float)RAND_MAX;}
+static cVector3f RandVec(float afMin, float afMax){ return cVector3f(Rand(afMin,afMax), Rand(afMin,afMax), Rand(afMin,afMax));}
+
+static bool TraceTriangle(const cTestTriangle& aTri, const cVector3f& avOrigin, const cVector3f& avDir, float *apT)
 {
-	cVulkanBvhTriangle tri;
-	memset(&tri, 0, sizeof(tri));
-	tri.mvP0[0] = x0; tri.mvP0[1] = y0; tri.mvP0[2] = z0;
-	tri.mvP1[0] = x1; tri.mvP1[1] = y1; tri.mvP1[2] = z1;
-	tri.mvP2[0] = x2; tri.mvP2[1] = y2; tri.mvP2[2] = z2;
-	return tri;
+	cVector3f vEdge1 = aTri.mvP[1] - aTri.mvP[0], vEdge2 = aTri.mvP[2] - aTri.mvP[0];
+	cVector3f vP = cMath::Vector3Cross(avDir, vEdge2);
+	float fDet = cMath::Vector3Dot(vEdge1, vP);
+	if(fabsf(fDet) < 1e-10f) return false;
+	cVector3f vT = avOrigin - aTri.mvP[0];
+	float fU = cMath::Vector3Dot(vT, vP) / fDet;
+	cVector3f vQ = cMath::Vector3Cross(vT, vEdge1);
+	float fV = cMath::Vector3Dot(avDir, vQ) / fDet;
+	if(fU < 0 || fV < 0 || fU + fV > 1) return false;
+	*apT = cMath::Vector3Dot(vEdge2, vQ) / fDet;
+	return *apT > 0.01f;
 }
 
-static void BuildScene(std::vector<cVulkanBvhTriangle> &avTriangles)
-{
-	avTriangles.clear();
+//////////////////////////////////////////////////////////////////////////
+// SHADER
+//////////////////////////////////////////////////////////////////////////
 
-	//Floor grid at y=0, 8x8 cells (128 triangles)
-	const float fMin = -10.0f, fMax = 10.0f;
-	const int lCells = 8;
-	for(int z=0; z<lCells; ++z)
+static const char *gpTracePass =
+R"GLSL(
+layout(local_size_x = 1) in;
+struct cRay { vec4 vOrigin; vec4 vDir; };
+struct cResult { vec3 vNormal; float fT; vec3 vAlbedo; float fShadow; };
+layout(std430, binding = 4) readonly buffer cRays { cRay gvRays[]; };
+layout(std430, binding = 5) writeonly buffer cResults { cResult gvResults[]; };
+void main()
+{
+	cRay ray = gvRays[gl_GlobalInvocationID.x];
+	cResult result = cResult(vec3(0.0), -1.0, vec3(0.0), 0.0);
+	cHit hit;
+	if(TraceClosest(ray.vOrigin.xyz, ray.vDir.xyz, ray.vOrigin.w, kRayMask_Light, hit))
 	{
-		for(int x=0; x<lCells; ++x)
-		{
-			float x0 = fMin + (fMax - fMin) * (float)x / (float)lCells;
-			float x1 = fMin + (fMax - fMin) * (float)(x + 1) / (float)lCells;
-			float z0 = fMin + (fMax - fMin) * (float)z / (float)lCells;
-			float z1 = fMin + (fMax - fMin) * (float)(z + 1) / (float)lCells;
-			avTriangles.push_back(MakeTriangle(x0, 0, z0, x1, 0, z0, x1, 0, z1));
-			avTriangles.push_back(MakeTriangle(x0, 0, z0, x1, 0, z1, x0, 0, z1));
-		}
+		GetSurface(hit, result.vNormal, result.vAlbedo);
+		result.fT = hit.fT;
+	}
+	if(TraceAny(ray.vOrigin.xyz, ray.vDir.xyz, ray.vOrigin.w, kRayMask_Shadow)) result.fShadow = 1.0;
+	gvResults[gl_GlobalInvocationID.x] = result;
+}
+)GLSL";
+
+//////////////////////////////////////////////////////////////////////////
+// TEST
+//////////////////////////////////////////////////////////////////////////
+
+static void TestScene(cVulkanDevice& aDevice, bool abSoftware)
+{
+	printf("\nRays in %s\n", abSoftware ? "software" : "hardware");
+	srand(1234);
+
+	cVulkanLightingScene scene;
+	Check(scene.Init(&aDevice, abSoftware) && scene.IsSoftware()==abSoftware, "init scene");
+
+	////////////////////////////
+	// Static triangles, every third does not cast shadows
+	std::vector<cLightingTriangle> vStatic;
+	std::vector<cTestTriangle> vAll;
+	for(int i=0; i<600; ++i)
+	{
+		cTestTriangle test;
+		test.mvP[0] = RandVec(-8,8);
+		test.mvP[1] = test.mvP[0] + RandVec(-1.5f,1.5f);
+		test.mvP[2] = test.mvP[0] + RandVec(-1.5f,1.5f);
+		test.mvNormal = cMath::Vector3Cross(test.mvP[1]-test.mvP[0], test.mvP[2]-test.mvP[0]);
+		test.mvNormal.Normalize();
+		test.mbCastShadows = i%3 != 0;
+		vAll.push_back(test);
+
+		cLightingTriangle tri;
+		memcpy(tri.mvP0, test.mvP[0].v, 12); memcpy(tri.mvP1, test.mvP[1].v, 12); memcpy(tri.mvP2, test.mvP[2].v, 12);
+		for(int j=0; j<3; ++j) tri.mvAlbedo[j] = 0.2f;
+		tri.mbCastShadows = test.mbCastShadows;
+		vStatic.push_back(tri);
 	}
 
-	//Wall at x=2, spanning y [0,3], z [-0.5,0.5] (2 triangles)
-	avTriangles.push_back(MakeTriangle(2, 0, -0.5f, 2, 0, 0.5f, 2, 3, 0.5f));
-	avTriangles.push_back(MakeTriangle(2, 0, -0.5f, 2, 3, 0.5f, 2, 3, -0.5f));
-}
+	VkCommandBuffer cmd = aDevice.BeginFrame();
+	scene.SetStaticGeometry(&vStatic[0], (int)vStatic.size());
+	scene.BeginFrame();
 
-static void BuildRays(std::vector<cTestRay> &avRays)
-{
-	avRays.clear();
-	auto AddRay = [&](float ox, float oy, float oz, float dx, float dy, float dz, float fTMax)
+	////////////////////////////
+	// Objects that share two meshes. The vertex normals are the opposite of what the order of the vertices says.
+	std::vector<float> vPositions[2], vNormals[2];
+	std::vector<unsigned int> vIndices;
+	for(unsigned int i=0; i<30*3; ++i) vIndices.push_back(i);
+	for(int m=0; m<2; ++m)
+	for(int i=0; i<30; ++i)
 	{
-		float fLen = sqrtf(dx*dx + dy*dy + dz*dz);
-		cTestRay ray;
-		memset(&ray, 0, sizeof(ray));
-		ray.mvOrigin[0] = ox; ray.mvOrigin[1] = oy; ray.mvOrigin[2] = oz; ray.mvOrigin[3] = fTMax;
-		ray.mvDir[0] = dx / fLen; ray.mvDir[1] = dy / fLen; ray.mvDir[2] = dz / fLen;
-		avRays.push_back(ray);
-	};
-	//0: straight down onto floor at t=5
-	AddRay(0.3f, 5.0f, 0.2f, 0.0f, -1.0f, 0.0f, 100.0f);
-	//1: straight up, miss
-	AddRay(0.3f, 5.0f, 0.2f, 0.0f, 1.0f, 0.0f, 100.0f);
-	//2: sideways into the wall at x=2, t=1.7
-	AddRay(0.3f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 100.0f);
-	//3: sideways beside the wall, miss
-	AddRay(0.3f, 1.0f, 5.0f, 1.0f, 0.0f, 0.0f, 100.0f);
-	//4: diagonal down onto the floor, t=2*sqrt(3)
-	AddRay(-3.0f, 2.0f, -3.0f, 1.0f, -1.0f, 1.0f, 100.0f);
-	//5: shallow down into the wall
-	AddRay(0.3f, 1.5f, 0.0f, 1.0f, -0.1f, 0.0f, 100.0f);
-	//6: downward ray too short to reach the floor, miss
-	AddRay(0.3f, 5.0f, 0.2f, 0.0f, -1.0f, 0.0f, 4.0f);
-	//7: diagonal up, miss
-	AddRay(-1.0f, 1.0f, -1.0f, 0.5f, 1.0f, 0.2f, 100.0f);
+		cVector3f vP[3];
+		vP[0] = RandVec(-1,1); vP[1] = RandVec(-1,1); vP[2] = RandVec(-1,1);
+		cVector3f vNormal = cMath::Vector3Cross(vP[1]-vP[0], vP[2]-vP[0]) * -1.0f;
+		vNormal.Normalize();
+		for(int j=0; j<3; ++j)
+		{
+			vPositions[m].insert(vPositions[m].end(), vP[j].v, vP[j].v + 3);
+			vPositions[m].push_back(1);
+			vNormals[m].insert(vNormals[m].end(), vNormal.v, vNormal.v + 3);
+		}
+	}
+	for(int i=0; i<40; ++i)
+	{
+		const int lMesh = i%2;
+		cVector3f vScale = RandVec(0.5f,2.0f);
+		if(i%5 == 0) vScale.x = -vScale.x;
+		cMatrixf mtxWorld = cMath::MatrixMul(cMath::MatrixRotate(RandVec(0,6), eEulerRotationOrder_XYZ), cMath::MatrixScale(vScale));
+		mtxWorld.SetTranslation(RandVec(-8,8));
+
+		cLightingMesh mesh;
+		memset(&mesh, 0, sizeof(mesh));
+		mesh.mlId = 10 + lMesh;
+		mesh.mpPositions = &vPositions[lMesh][0];
+		mesh.mlPositionStride = 4;
+		mesh.mpNormals = &vNormals[lMesh][0];
+		mesh.mlVertexNum = 90;
+		mesh.mpIndices = &vIndices[0];
+		mesh.mlIndexNum = 90;
+		mesh.mvAlbedo[0] = 1; mesh.mvAlbedo[1] = 0.6f;
+		scene.AddObject(mesh, mtxWorld, i%4 != 0);
+
+		cMatrixf mtxNormal = cMath::MatrixInverse(mtxWorld).GetTranspose();
+		for(int t=0; t<30; ++t)
+		{
+			cTestTriangle test;
+			for(int j=0; j<3; ++j)
+			{
+				const float *pPos = &vPositions[lMesh][(t*3 + j)*4];
+				test.mvP[j] = cMath::MatrixMul(mtxWorld, cVector3f(pPos[0], pPos[1], pPos[2]));
+			}
+			const float *pNormal = &vNormals[lMesh][t*9];
+			test.mvNormal = cMath::MatrixMul3x3(mtxNormal, cVector3f(pNormal[0], pNormal[1], pNormal[2]));
+			test.mvNormal.Normalize();
+			test.mbCastShadows = i%4 != 0;
+			vAll.push_back(test);
+		}
+	}
+	Check(scene.GetMeshNum() == 2 && scene.GetInstanceNum() == 42, "objects share their meshes");
+	Check(scene.Build(cmd), "build scene");
+
+	////////////////////////////
+	// Trace
+	const int lRayNum = 4096;
+	cVulkanFrameAlloc frameData, rays;
+	scene.AllocUpload(256, 256, &frameData);
+	scene.AllocUpload(lRayNum * sizeof(cTestRay), 256, &rays);
+	memset(frameData.mpData, 0, 256);
+	((int*)frameData.mpData)[16 + 4*7 + 2] = scene.GetInstanceNum();	//vCounts.z
+	cTestRay *pRays = (cTestRay*)rays.mpData;
+	std::vector<cTestRay> vRays(lRayNum);
+	for(int i=0; i<lRayNum; ++i)
+	{
+		cVector3f vOrigin = RandVec(-9,9), vDir = RandVec(-1,1);
+		vDir.Normalize();
+		if(i%50 == 0) vDir = cVector3f(0, i%100 == 0 ? 1.0f : -1.0f, 0);
+		memcpy(vRays[i].mvOrigin, vOrigin.v, 12);
+		memcpy(vRays[i].mvDir, vDir.v, 12);
+		vRays[i].mvOrigin[3] = Rand(2,20);
+		vRays[i].mvDir[3] = 0;
+	}
+	memcpy(pRays, &vRays[0], lRayNum * sizeof(cTestRay));
+
+	VkBuffer resultBuffer;
+	void *pResultAlloc, *pResultData;
+	Check(aDevice.CreateMappedBuffer(lRayNum * sizeof(cTestResult), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, &resultBuffer, &pResultAlloc, &pResultData), "create result buffer");
+
+	std::vector<cVulkanComputeBinding> vBindings;
+	vBindings.push_back(cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER));
+	vBindings.push_back(cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER));
+	vBindings.push_back(cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER));
+	vBindings.push_back(cVulkanComputeBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER));
+	if(abSoftware==false) vBindings.push_back(cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR));
+
+	cVulkanComputeResources resources;
+	resources.SetBuffer(0, frameData.mBuffer, frameData.mlOffset, 256);
+	resources.SetBuffer(2, scene.GetInstanceData().mBuffer, scene.GetInstanceData().mlOffset, scene.GetInstanceDataSize());
+	resources.SetBuffer(4, rays.mBuffer, rays.mlOffset, lRayNum * sizeof(cTestRay));
+	resources.SetBuffer(5, resultBuffer, 0, lRayNum * sizeof(cTestResult));
+	if(abSoftware==false) resources.SetAccelerationStructure(3, scene.GetTopLevel());
+
+	cVulkanShaderCompiler compiler;
+	cVulkanCompute pass;
+	tString sSource = tString(abSoftware ? gpLightingHeaderSoftware : gpLightingHeaderHardware) + gpLightingCommon + gpLightingTrace + gpTracePass;
+	Check(pass.Create(&aDevice, &compiler, sSource, "RayTraceTest", &vBindings[0], (int)vBindings.size()), "create trace pass");
+	Check(pass.Dispatch(cmd, resources, lRayNum), "trace");
+	cVulkanDevice::AddFullBarrier(cmd);
+	aDevice.EndFrame();
+	aDevice.WaitIdle();
+
+	////////////////////////////
+	// Compare with all triangles. Rays that only just hit or miss an edge may differ.
+	const cTestResult *pResults = (const cTestResult*)pResultData;
+	int lHits=0, lWrongT=0, lWrongNormal=0, lWrongColor=0, lWrongShadow=0;
+	for(int i=0; i<lRayNum; ++i)
+	{
+		cVector3f vOrigin(vRays[i].mvOrigin[0], vRays[i].mvOrigin[1], vRays[i].mvOrigin[2]);
+		cVector3f vDir(vRays[i].mvDir[0], vRays[i].mvDir[1], vRays[i].mvDir[2]);
+		float fBest = vRays[i].mvOrigin[3];
+		int lBest = -1;
+		bool bShadow = false;
+		for(size_t t=0; t<vAll.size(); ++t)
+		{
+			float fT;
+			if(TraceTriangle(vAll[t], vOrigin, vDir, &fT)==false || fT >= vRays[i].mvOrigin[3]) continue;
+			if(vAll[t].mbCastShadows) bShadow = true;
+			if(fT < fBest){ fBest = fT; lBest = (int)t;}
+		}
+
+		if(bShadow != (pResults[i].mfShadow > 0.5f)) ++lWrongShadow;
+		if(fabsf((lBest >= 0 ? fBest : -1.0f) - pResults[i].mfT) > 0.002f){ ++lWrongT; continue;}
+		if(lBest < 0) continue;
+
+		++lHits;
+		cVector3f vNormal(pResults[i].mvNormal[0], pResults[i].mvNormal[1], pResults[i].mvNormal[2]);
+		if(cMath::Vector3Dot(vNormal, vAll[lBest].mvNormal) < 0.999f) ++lWrongNormal;
+		float fRed = lBest < 600 ? 0.2f : 1.0f;
+		if(fabsf(pResults[i].mvAlbedo[0] - fRed) > 0.01f) ++lWrongColor;
+	}
+	printf("     %d rays, %d hits. Wrong: %d distance, %d normal, %d color, %d shadow\n", lRayNum, lHits, lWrongT, lWrongNormal, lWrongColor, lWrongShadow);
+	Check(lHits > lRayNum/4, "many rays hit something");
+	Check(lWrongT <= 4, "distance");
+	Check(lWrongNormal <= 4, "normal");
+	Check(lWrongColor <= 4, "color");
+	Check(lWrongShadow <= 4, "shadow rays only hit what casts shadows");
+
+	pass.Destroy();
+	aDevice.DestroyBuffer(resultBuffer, pResultAlloc);
+	scene.Destroy();
 }
 
-static const char *gpSoftwareTraceSource =
-"#version 450\n"
-"layout(local_size_x = 1) in;\n"
-"struct Ray { vec4 originTMax; vec4 dir; };\n"
-"struct Node { float mvMin[3]; int mlLeft; float mvMax[3]; int mlRight; int mlTriangleCount; int mlPad[3]; };\n"
-"struct Tri { vec4 mvP0; vec4 mvP1; vec4 mvP2; };\n"
-"layout(std430, set = 0, binding = 0) readonly buffer Rays { Ray rays[]; } gRays;\n"
-"layout(std430, set = 0, binding = 1) writeonly buffer Hits { float hitT[]; } gHitT;\n"
-"layout(std430, set = 0, binding = 2) readonly buffer Nodes { Node nodes[]; } gNodes;\n"
-"layout(std430, set = 0, binding = 3) readonly buffer Tris { Tri tris[]; } gTris;\n"
-"void main()\n"
-"{\n"
-"	uint idx = gl_GlobalInvocationID.x;\n"
-"	vec3 origin = gRays.rays[idx].originTMax.xyz;\n"
-"	float tmax = gRays.rays[idx].originTMax.w;\n"
-"	vec3 dir = normalize(gRays.rays[idx].dir.xyz);\n"
-"	vec3 invDir;\n"
-"	invDir.x = abs(dir.x) > 1e-8 ? 1.0 / dir.x : (dir.x >= 0.0 ? 1e12 : -1e12);\n"
-"	invDir.y = abs(dir.y) > 1e-8 ? 1.0 / dir.y : (dir.y >= 0.0 ? 1e12 : -1e12);\n"
-"	invDir.z = abs(dir.z) > 1e-8 ? 1.0 / dir.z : (dir.z >= 0.0 ? 1e12 : -1e12);\n"
-"	int stack[64];\n"
-"	int sp = 0;\n"
-"	stack[sp++] = 0;\n"
-"	float bestT = tmax;\n"
-"	while(sp > 0)\n"
-"	{\n"
-"		int nodeIdx = stack[--sp];\n"
-"		Node n = gNodes.nodes[nodeIdx];\n"
-"		vec3 vMin = vec3(n.mvMin[0], n.mvMin[1], n.mvMin[2]);\n"
-"		vec3 vMax = vec3(n.mvMax[0], n.mvMax[1], n.mvMax[2]);\n"
-"		vec3 t0 = (vMin - origin) * invDir;\n"
-"		vec3 t1 = (vMax - origin) * invDir;\n"
-"		vec3 tsmall = min(t0, t1);\n"
-"		vec3 tbig = max(t0, t1);\n"
-"		float tNear = max(max(tsmall.x, tsmall.y), max(tsmall.z, 0.0001));\n"
-"		float tFar = min(min(tbig.x, tbig.y), min(tbig.z, bestT));\n"
-"		if(tFar < tNear) continue;\n"
-"		if(n.mlTriangleCount > 0)\n"
-"		{\n"
-"			for(int i = 0; i < n.mlTriangleCount; ++i)\n"
-"			{\n"
-"				int ti = n.mlLeft + i;\n"
-"				vec3 p0 = gTris.tris[ti].mvP0.xyz;\n"
-"				vec3 p1 = gTris.tris[ti].mvP1.xyz;\n"
-"				vec3 p2 = gTris.tris[ti].mvP2.xyz;\n"
-"				vec3 e1 = p1 - p0;\n"
-"				vec3 e2 = p2 - p0;\n"
-"				vec3 pv = cross(dir, e2);\n"
-"				float det = dot(e1, pv);\n"
-"				if(abs(det) < 1e-8) continue;\n"
-"				float invDet = 1.0 / det;\n"
-"				vec3 tv = origin - p0;\n"
-"				float u = dot(tv, pv) * invDet;\n"
-"				if(u < 0.0 || u > 1.0) continue;\n"
-"				vec3 qv = cross(tv, e1);\n"
-"				float v = dot(dir, qv) * invDet;\n"
-"				if(v < 0.0 || u + v > 1.0) continue;\n"
-"				float t = dot(e2, qv) * invDet;\n"
-"				if(t > 0.0001 && t < bestT) bestT = t;\n"
-"			}\n"
-"		}\n"
-"		else\n"
-"		{\n"
-"			if(sp < 62) { stack[sp++] = n.mlRight; stack[sp++] = n.mlLeft; }\n"
-"		}\n"
-"	}\n"
-"	if(bestT >= tmax) gHitT.hitT[idx] = -1.0; else gHitT.hitT[idx] = bestT;\n"
-"}\n";
-
-static const char *gpHardwareTraceSource =
-"#version 460\n"
-"#extension GL_EXT_ray_query : require\n"
-"layout(local_size_x = 1) in;\n"
-"struct Ray { vec4 originTMax; vec4 dir; };\n"
-"layout(std430, set = 0, binding = 0) readonly buffer Rays { Ray rays[]; } gRays;\n"
-"layout(std430, set = 0, binding = 1) writeonly buffer Hits { float hitT[]; } gHitT;\n"
-"layout(set = 0, binding = 2) uniform accelerationStructureEXT gTopLevel;\n"
-"void main()\n"
-"{\n"
-"	uint idx = gl_GlobalInvocationID.x;\n"
-"	vec3 origin = gRays.rays[idx].originTMax.xyz;\n"
-"	float tmax = gRays.rays[idx].originTMax.w;\n"
-"	vec3 dir = normalize(gRays.rays[idx].dir.xyz);\n"
-"	rayQueryEXT rq;\n"
-"	rayQueryInitializeEXT(rq, gTopLevel, gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.0001, dir, tmax);\n"
-"	while(rayQueryProceedEXT(rq)) {}\n"
-"	float t = -1.0;\n"
-"	if(rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT)\n"
-"		t = rayQueryGetIntersectionTEXT(rq, true);\n"
-"	gHitT.hitT[idx] = t;\n"
-"}\n";
+//----------------------------------------------------
 
 int main(int argc, char *argv[])
 {
@@ -234,172 +319,17 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 	printf("Device: %s\n", device.GetProperties().deviceName);
-	printf("Ray query: %s\n", device.GetRayQuerySupported() ? "yes" : "no");
 
-	////////////////////////////
-	// Scene and BVH
-	std::vector<cVulkanBvhTriangle> vTriangles;
-	BuildScene(vTriangles);
-
-	cVulkanBvh bvh;
-	Check(bvh.Build(&vTriangles[0], (int)vTriangles.size()), "build BVH");
-	Check(bvh.GetNodeCount() > 2, "BVH has internal nodes");
-	Check(bvh.GetTriangleCount() == (int)vTriangles.size(), "BVH triangle count matches");
-
-	std::vector<cTestRay> vRays;
-	BuildRays(vRays);
-	const int lRayCount = (int)vRays.size();
-
-	std::vector<float> vExpectedT(lRayCount, -1.0f);
-	for(int i=0; i<lRayCount; ++i)
-	{
-		float fT = -1.0f;
-		int lTri = -1;
-		if(bvh.TraceRay(vRays[i].mvOrigin, vRays[i].mvDir, vRays[i].mvOrigin[3], &fT, &lTri)) vExpectedT[i] = fT;
-	}
-	Check(fabsf(vExpectedT[0] - 5.0f) < 1e-3f, "CPU reference: straight down hits floor at 5");
-	Check(vExpectedT[1] < 0.0f, "CPU reference: straight up misses");
-	Check(fabsf(vExpectedT[2] - 1.7f) < 1e-3f, "CPU reference: sideways hits wall at 1.7");
-	Check(vExpectedT[6] < 0.0f, "CPU reference: short ray misses");
-
-	////////////////////////////
-	// Buffers
-	const VkDeviceSize lNodeBytes = (VkDeviceSize)bvh.GetNodeCount() * sizeof(cVulkanBvhNode);
-	const VkDeviceSize lTriBytes = (VkDeviceSize)bvh.GetTriangleCount() * sizeof(cVulkanBvhTriangle);
-	const VkDeviceSize lRayBytes = (VkDeviceSize)lRayCount * sizeof(cTestRay);
-	const VkDeviceSize lHitBytes = (VkDeviceSize)lRayCount * sizeof(float);
-
-	VkBuffer nodeBuffer, triBuffer, rayBuffer, hitBuffer;
-	void *pNodeAlloc, *pTriAlloc, *pRayAlloc, *pHitAlloc;
-	void *pNodeData, *pTriData, *pRayData, *pHitData;
-	Check(device.CreateMappedBuffer(lNodeBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, &nodeBuffer, &pNodeAlloc, &pNodeData), "create node buffer");
-	Check(device.CreateMappedBuffer(lTriBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, &triBuffer, &pTriAlloc, &pTriData), "create triangle buffer");
-	Check(device.CreateMappedBuffer(lRayBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, &rayBuffer, &pRayAlloc, &pRayData), "create ray buffer");
-	Check(device.CreateMappedBuffer(lHitBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, &hitBuffer, &pHitAlloc, &pHitData), "create hit buffer");
-
-	memcpy(pNodeData, bvh.GetNodes(), (size_t)lNodeBytes);
-	memcpy(pTriData, bvh.GetTriangles(), (size_t)lTriBytes);
-	memcpy(pRayData, &vRays[0], (size_t)lRayBytes);
-	memset(pHitData, 0, (size_t)lHitBytes);
-
-	VkDescriptorBufferInfo infos[4] = {};
-	infos[0].buffer = rayBuffer; infos[0].range = lRayBytes;
-	infos[1].buffer = hitBuffer; infos[1].range = lHitBytes;
-	infos[2].buffer = nodeBuffer; infos[2].range = lNodeBytes;
-	infos[3].buffer = triBuffer; infos[3].range = lTriBytes;
-
-	////////////////////////////
-	// Software traversal
-	cVulkanShaderCompiler compiler;
-	cVulkanCompute softwareCompute;
-	cVulkanComputeBinding softwareBindings[4] = {
-		cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
-		cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
-		cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
-		cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
-	};
-	Check(softwareCompute.Create(&device, &compiler, gpSoftwareTraceSource, "VulkanRayTraceTestSoftware", softwareBindings, 4, 0),
-			"create software traversal pipeline");
-
-	VkCommandBuffer cmd = device.BeginFrame();
-	Check(softwareCompute.DispatchBuffers(cmd, infos, 4, NULL, 0, lRayCount, 1, 1), "dispatch software traversal");
-	cVulkanDevice::AddFullBarrier(cmd);
-	device.EndFrame();
-	device.WaitIdle();
-
-	vmaInvalidateAllocation(device.GetAllocator(), (VmaAllocation)pHitAlloc, 0, VK_WHOLE_SIZE);
-	float *pHits = (float*)pHitData;
-	bool bSoftwareOk = true;
-	for(int i=0; i<lRayCount; ++i)
-	{
-		bool bExpHit = vExpectedT[i] >= 0.0f;
-		bool bGotHit = pHits[i] >= 0.0f;
-		if(bExpHit != bGotHit || (bExpHit && fabsf(vExpectedT[i] - pHits[i]) > 1e-3f))
-		{
-			printf("Software mismatch ray %d: expected %f got %f\n", i, vExpectedT[i], pHits[i]);
-			bSoftwareOk = false;
-		}
-	}
-	Check(bSoftwareOk, "software traversal matches CPU reference");
-
-	////////////////////////////
-	// Hardware ray query
-	if(device.GetRayQuerySupported())
-	{
-		cVulkanAccelStructure accel;
-		Check(accel.Create(&device, &vTriangles[0], (int)vTriangles.size()), "create acceleration structures");
-
-		cVulkanCompute hardwareCompute;
-		cVulkanComputeBinding hardwareBindings[3] = {
-			cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
-			cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
-			cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
-		};
-		Check(hardwareCompute.Create(&device, &compiler, gpHardwareTraceSource, "VulkanRayTraceTestHardware", hardwareBindings, 3, 0),
-				"create hardware ray query pipeline");
-
-		memset(pHitData, 0, (size_t)lHitBytes);
-
-		VkAccelerationStructureKHR tlas = accel.GetHandle();
-		VkWriteDescriptorSetAccelerationStructureKHR asWrite = {};
-		asWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
-		asWrite.accelerationStructureCount = 1;
-		asWrite.pAccelerationStructures = &tlas;
-
-		VkWriteDescriptorSet writes[3] = {};
-		for(int i=0; i<3; ++i)
-		{
-			writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-			writes[i].dstBinding = (unsigned int)i;
-			writes[i].descriptorCount = 1;
-		}
-		writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-		writes[0].pBufferInfo = &infos[0];
-		writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-		writes[1].pBufferInfo = &infos[1];
-		writes[2].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-		writes[2].pNext = &asWrite;
-
-		cmd = device.BeginFrame();
-		Check(hardwareCompute.Dispatch(cmd, writes, 3, NULL, 0, lRayCount, 1, 1), "dispatch hardware ray query");
-		cVulkanDevice::AddFullBarrier(cmd);
-		device.EndFrame();
-		device.WaitIdle();
-
-		vmaInvalidateAllocation(device.GetAllocator(), (VmaAllocation)pHitAlloc, 0, VK_WHOLE_SIZE);
-		bool bHardwareOk = true;
-		for(int i=0; i<lRayCount; ++i)
-		{
-			bool bExpHit = vExpectedT[i] >= 0.0f;
-			bool bGotHit = pHits[i] >= 0.0f;
-			if(bExpHit != bGotHit || (bExpHit && fabsf(vExpectedT[i] - pHits[i]) > 1e-3f))
-			{
-				printf("Hardware mismatch ray %d: expected %f got %f\n", i, vExpectedT[i], pHits[i]);
-				bHardwareOk = false;
-			}
-		}
-		Check(bHardwareOk, "hardware ray query matches CPU reference");
-
-		hardwareCompute.Destroy();
-		accel.Destroy();
-	}
-	else
-	{
-		printf("Ray query not supported, hardware path skipped\n");
-	}
-
-	softwareCompute.Destroy();
-	device.DestroyBuffer(nodeBuffer, pNodeAlloc);
-	device.DestroyBuffer(triBuffer, pTriAlloc);
-	device.DestroyBuffer(rayBuffer, pRayAlloc);
-	device.DestroyBuffer(hitBuffer, pHitAlloc);
+	if(device.GetRayQuerySupported())	TestScene(device, false);
+	else								printf("No ray tracing hardware, skipped\n");
+	TestScene(device, true);
 
 	int lValidationErrors = device.GetValidationErrorCount();
 	device.Destroy();
-
-	printf("Validation errors: %d\n", lValidationErrors);
+	printf("\nValidation errors: %d\n", lValidationErrors);
 	Check(lValidationErrors==0, "no validation errors");
 
-	printf(glFailures==0 ? "ALL PASSED\n" : "%d FAILED\n", glFailures);
+	if(glFailures==0)	printf("ALL PASSED\n");
+	else				printf("%d FAILED\n", glFailures);
 	return glFailures==0 ? 0 : 1;
 }

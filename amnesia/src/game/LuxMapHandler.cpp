@@ -254,6 +254,17 @@ void cLuxMapHandler::UpdateViewportRenderProperties()
 	cRenderSettings *pRenderSettings = mpViewport->GetRenderSettings();
 	pRenderSettings->mbRenderWorldReflection = gpBase->mpConfigHandler->mbWorldReflection;
 	pRenderSettings->mbRenderShadows = gpBase->mpConfigHandler->mbShadowsActive;
+
+	iLighting *pLighting = gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetLighting();
+	if(pLighting)
+	{
+		cLightingSettings settings = pLighting->GetSettings();
+		settings.mQuality = (eLightingQuality)gpBase->mpConfigHandler->mlLightingQuality;
+		settings.mbShadows = gpBase->mpConfigHandler->mbShadowsActive;
+		settings.mShadowQuality = (eShadowMapQuality)gpBase->mpConfigHandler->mlShadowQuality;
+		settings.mShadowResolution = (eShadowMapResolution)gpBase->mpConfigHandler->mlShadowRes;
+		pLighting->SetSettings(settings);
+	}
 }
 
 //-----------------------------------------------------------------------

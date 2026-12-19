@@ -199,8 +199,9 @@ namespace hpl {
 
 		mbReflectionTextureCleared = false;
 
-		mpLightingWorld = NULL;
-		mlLightingDynamicCounter = 0;
+		mpCurrentLighting = NULL;
+		mpLightingFalloffMap = NULL;
+		mlLightingWorldId = 0;
 		for(int type=0; type<2; ++type)
 		{
 			for(int i=0; i<4; ++i) mpGBufferTexture[type][i] = NULL;
@@ -227,6 +228,10 @@ namespace hpl {
 		cVector2l vRelfectionSize = cVector2l(mvScreenSize.x/mlReflectionSizeDiv, mvScreenSize.y/mlReflectionSizeDiv);
 
 		Log("Setting up G-Bugger: type: %d texturenum: %d\n", mGBufferType, mlNumOfGBufferTextures);
+		////////////////////////////////////
+		//Falloff that most point lights use, others do not get ray traced shadows
+		mpLightingFalloffMap = mpResources->GetTextureManager()->Create1D("core_falloff_linear",false);
+
 		////////////////////////////////////
 		//Create G-Buffer textures
 		for(int i=0; i<mlNumOfGBufferTextures; ++i)
@@ -691,6 +696,9 @@ namespace hpl {
 	
 	void cRendererDeferred::DestroyData()
 	{
+		if(mpLightingFalloffMap) mpResources->GetTextureManager()->Destroy(mpLightingFalloffMap);
+		mpLightingFalloffMap = NULL;
+
 		/////////////////////////
 		//Vertex buffers
 		if(mpBatchBuffer) hplDelete(mpBatchBuffer);
@@ -856,30 +864,8 @@ namespace hpl {
 		//Set up the frame buffers needed for G-buffer
 		SetupGBuffer();
 
-		//Lighting layer: collect a renderer-side copy of the world lights for the main view.
-		iLighting *pLighting = mpLowLevelGraphics->GetLighting();
-		if(pLighting && mpCurrentSettings->mbIsReflection==false)
-		{
-			if(mpCurrentWorld != mpLightingWorld)
-			{
-				BuildLightingGeometry(pLighting);
-				mpLightingWorld = mpCurrentWorld;
-				mlLightingDynamicCounter = 0;
-			}
-			//Dynamic objects move rarely compared to the frame rate; refreshing every few frames
-			//cuts the CPU BVH rebuild and TLAS update cost.
-			if(mlLightingDynamicCounter <= 0)
-			{
-				BuildDynamicLightingGeometry(pLighting);
-				mlLightingDynamicCounter = 3;
-			}
-			else
-			{
-				--mlLightingDynamicCounter;
-			}
-			pLighting->BeginFrame();
-			AddLightsToLighting(pLighting);
-		}
+		//Give the ray traced lighting the objects and lights, before the lights to render are set up.
+		SetupLighting();
 
 		tRenderableFlag lVisibleFlags=0;
 		if(mpCurrentSettings->mbIsReflection)	lVisibleFlags |= eRenderableFlag_VisibleInReflection;
@@ -943,37 +929,9 @@ namespace hpl {
 			return;
 		}*/
 
-		//Hand the G-buffer and camera to the lighting layer (main view only).
-		if(pLighting && mpCurrentSettings->mbIsReflection==false)
-		{
-			cLightingFrame lightingFrame;
-			cMatrixf mtxInvView = cMath::MatrixInverse(mpCurrentFrustum->GetViewMatrix());
-			for(int i=0; i<16; ++i)
-			{
-				lightingFrame.mvView[i] = mpCurrentFrustum->GetViewMatrix().v[i];
-				lightingFrame.mvProjection[i] = mpCurrentFrustum->GetProjectionMatrix().v[i];
-				lightingFrame.mvInvView[i] = mtxInvView.v[i];
-			}
-			lightingFrame.mfNearPlane = mpCurrentFrustum->GetNearPlane();
-			lightingFrame.mfFarPlane = mpCurrentFrustum->GetFarPlane();
-			lightingFrame.mlScreenWidth = mvRenderTargetSize.x;
-			lightingFrame.mlScreenHeight = mvRenderTargetSize.y;
-			cVector3f vCamPos = mpCurrentFrustum->GetOrigin();
-			lightingFrame.mvCameraPos[0] = vCamPos.x;
-			lightingFrame.mvCameraPos[1] = vCamPos.y;
-			lightingFrame.mvCameraPos[2] = vCamPos.z;
-			lightingFrame.mvCameraPos[3] = 1.0f;
-
-			const iTexture *pGBufferTextures[4] = {
-				GetBufferTexture(0), GetBufferTexture(1), GetBufferTexture(2), GetBufferTexture(3)
-			};
-			pLighting->SetGBuffer(lightingFrame, pGBufferTextures, mpGBuffer[0][eGBufferComponents_Full], mpAccumBuffer);
-		}
-
 		RenderLights();
 
-		if(pLighting && mpCurrentSettings->mbIsReflection==false)
-			pLighting->RenderFrame();
+		RenderLighting();
 		
 		//Debug:
 		//RenderSSAO();
@@ -1696,244 +1654,288 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	static void ConvertLightToLightingPacket(iLight *apLight, cLightingLight &aLight)
+	//The closest point lights in view get ray traced shadows, these must fade out before another light takes over.
+	static const float gfLightingMaxShadowDistance = 18.0f;
+	static const float gfLightingShadowFadeLength = 4.0f;
+
+	class cLightingShadowCandidate
 	{
-		memset(&aLight, 0, sizeof(cLightingLight));
+	public:
+		iLight *mpLight;
+		float mfDistance;
+	};
 
-		cVector3f vPos = apLight->GetWorldPosition();
-		aLight.mvPositionRadius[0] = vPos.x;
-		aLight.mvPositionRadius[1] = vPos.y;
-		aLight.mvPositionRadius[2] = vPos.z;
-		aLight.mvPositionRadius[3] = apLight->GetRadius();
-
-		const cColor &col = apLight->GetDiffuseColor();
-		aLight.mvDiffuse[0] = col.r;
-		aLight.mvDiffuse[1] = col.g;
-		aLight.mvDiffuse[2] = col.b;
-		aLight.mvDiffuse[3] = col.a;
-
-		aLight.mvParams[0] = apLight->GetSourceRadius();
-		aLight.mvParams[1] = (float)apLight->GetLightType();
-		aLight.mvParams[2] = apLight->GetCastShadows() ? 1.0f : 0.0f;
-		aLight.mvParams[3] = 0.0f;
-
-		cVector3f vDir(0,0,0);
-		aLight.mvDirectionHalfAngle[3] = -1.0f;
-
-		if(apLight->GetLightType() == eLightType_Spot)
-		{
-			cLightSpot *pLightSpot = static_cast<cLightSpot*>(apLight);
-			vDir = cMath::MatrixMul3x3(apLight->GetWorldMatrix(), cVector3f(0,0,1));
-			if(vDir.Length() > 0.0001f) vDir.Normalize();
-			aLight.mvDirectionHalfAngle[3] = pLightSpot->GetCosHalfFOV();
-		}
-		else if(apLight->GetLightType() == eLightType_Box)
-		{
-			cLightBox *pLightBox = static_cast<cLightBox*>(apLight);
-			cVector3f vSize = pLightBox->GetSize();
-			aLight.mvBoxExtents[0] = vSize.x;
-			aLight.mvBoxExtents[1] = vSize.y;
-			aLight.mvBoxExtents[2] = vSize.z;
-		}
-
-		aLight.mvDirectionHalfAngle[0] = vDir.x;
-		aLight.mvDirectionHalfAngle[1] = vDir.y;
-		aLight.mvDirectionHalfAngle[2] = vDir.z;
+	static bool SortFunc_LightingShadowCandidate(const cLightingShadowCandidate& aA, const cLightingShadowCandidate& aB)
+	{
+		return aA.mfDistance < aB.mfDistance;
 	}
 
 	//-----------------------------------------------------------------------
 
-	static void CollectLightingGeometryNode(iRenderableContainerNode *apNode, std::vector<cLightingTriangle> &avTriangles)
+	static bool IsInLightingRange(const cVector3f& avCenter, float afRadius, const cVector3f& avCameraPos, float afRange)
 	{
-		if(apNode==NULL) return;
+		float fMaxDist = afRange + afRadius;
+		return cMath::Vector3DistSqr(avCenter, avCameraPos) < fMaxDist*fMaxDist;
+	}
+
+	//-----------------------------------------------------------------------
+
+	static void GetLightingLight(iLight *apLight, cLightingLight *apData)
+	{
+		memset(apData, 0, sizeof(cLightingLight));
+
+		cVector3f vPos = apLight->GetWorldPosition();
+		const cColor& color = apLight->GetDiffuseColor();
+		for(int i=0; i<3; ++i) apData->mvPositionRadius[i] = vPos.v[i];
+		for(int i=0; i<4; ++i) apData->mvDiffuse[i] = color.v[i];
+		apData->mvPositionRadius[3] = apLight->GetRadius();
+		apData->mvParams[0] = apLight->GetSourceRadius();
+		apData->mvParams[1] = (float)apLight->GetLightType();
+
+		if(apLight->GetLightType() == eLightType_Spot)
+		{
+			cVector3f vDir = cMath::MatrixMul3x3(apLight->GetWorldMatrix(), cVector3f(0,0,1));
+			vDir.Normalize();
+			for(int i=0; i<3; ++i) apData->mvDirectionHalfAngle[i] = vDir.v[i];
+			apData->mvDirectionHalfAngle[3] = static_cast<cLightSpot*>(apLight)->GetCosHalfFOV();
+		}
+		else if(apLight->GetLightType() == eLightType_Box)
+		{
+			cVector3f vSize = static_cast<cLightBox*>(apLight)->GetSize();
+			for(int i=0; i<3; ++i) apData->mvBoxExtents[i] = vSize.v[i];
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	/**
+	 * Gets the triangles of an object, false if it has none that rays can hit.
+	 */
+	static bool GetLightingMesh(iRenderable *apObject, cLightingMesh *apMesh)
+	{
+		if(apObject->GetRenderType() != eRenderableType_SubMesh || apObject->IsVisible()==false) return false;
+
+		//Light goes through glass, grates and the like
+		cMaterial *pMaterial = apObject->GetMaterial();
+		if(pMaterial==NULL || pMaterial->GetType()->IsTranslucent() || pMaterial->GetAlphaMode() == eMaterialAlphaMode_Trans) return false;
+
+		iVertexBuffer *pVtxBuffer = apObject->GetVertexBuffer();
+		if(pVtxBuffer==NULL) return false;
+
+		apMesh->mlId = pVtxBuffer->GetUniqueId();
+		apMesh->mlVersion = pVtxBuffer->GetPositionUpdateCount();
+		apMesh->mpPositions = pVtxBuffer->GetFloatArray(eVertexBufferElement_Position);
+		apMesh->mlPositionStride = pVtxBuffer->GetElementNum(eVertexBufferElement_Position);
+		apMesh->mpNormals = pVtxBuffer->GetFloatArray(eVertexBufferElement_Normal);
+		apMesh->mlVertexNum = pVtxBuffer->GetVertexNum();
+		apMesh->mpIndices = pVtxBuffer->GetIndices();
+		apMesh->mlIndexNum = pVtxBuffer->GetIndexNum();
+		if(apMesh->mpPositions==NULL || apMesh->mpIndices==NULL || apMesh->mlPositionStride < 3) return false;
+
+		//One color for the entire mesh is enough for bounced light
+		cColor albedo(0.8f, 1.0f);
+		iTexture *pDiffuse = pMaterial->GetTexture(eMaterialTexture_Diffuse);
+		if(pDiffuse) pDiffuse->GetAverageColor(albedo);
+		for(int i=0; i<3; ++i) apMesh->mvAlbedo[i] = cMath::Clamp(albedo.v[i], 0.03f, 1.0f);
+
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	static void AddStaticObjectsToLighting(iRenderableContainerNode *apNode, std::vector<cLightingTriangle>& avTriangles)
+	{
+		tRenderableList *pObjects = apNode->GetObjectList();
+		for(tRenderableListIt it = pObjects->begin(); it != pObjects->end(); ++it)
+		{
+			iRenderable *pObject = *it;
+			cLightingMesh mesh;
+			if(GetLightingMesh(pObject, &mesh)==false) continue;
+
+			cMatrixf *pMtx = pObject->GetModelMatrix(NULL);
+			const cMatrixf& mtxWorld = pMtx ? *pMtx : cMatrixf::Identity;
+
+			cLightingTriangle tri;
+			tri.mbCastShadows = pObject->GetRenderFlagBit(eRenderableFlag_ShadowCaster);
+			memcpy(tri.mvAlbedo, mesh.mvAlbedo, sizeof(tri.mvAlbedo));
+			for(int i=0; i+2 < mesh.mlIndexNum; i+=3)
+			{
+				cVector3f vPos[3];
+				cVector3f vFront(0);
+				for(int j=0; j<3; ++j)
+				{
+					const unsigned int lIdx = mesh.mpIndices[i+j];
+					const float *pPos = mesh.mpPositions + lIdx * mesh.mlPositionStride;
+					vPos[j] = cMath::MatrixMul(mtxWorld, cVector3f(pPos[0], pPos[1], pPos[2]));
+					if(mesh.mpNormals) vFront += cVector3f(mesh.mpNormals[lIdx*3], mesh.mpNormals[lIdx*3 + 1], mesh.mpNormals[lIdx*3 + 2]);
+				}
+
+				//The vertex normals tell what side is the front, no matter the order of the vertices
+				vFront = cMath::MatrixMul3x3(mtxWorld, vFront);
+				if(cMath::Vector3Dot(cMath::Vector3Cross(vPos[1]-vPos[0], vPos[2]-vPos[0]), vFront) < 0) std::swap(vPos[1], vPos[2]);
+
+				memcpy(tri.mvP0, vPos[0].v, sizeof(tri.mvP0));
+				memcpy(tri.mvP1, vPos[1].v, sizeof(tri.mvP1));
+				memcpy(tri.mvP2, vPos[2].v, sizeof(tri.mvP2));
+				avTriangles.push_back(tri);
+			}
+		}
+
+		tRenderableContainerNodeList *pChildren = apNode->GetChildNodeList();
+		for(tRenderableContainerNodeListIt it = pChildren->begin(); it != pChildren->end(); ++it)
+		{
+			AddStaticObjectsToLighting(*it, avTriangles);
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	static void AddDynamicObjectsToLighting(iRenderableContainerNode *apNode, iLighting *apLighting, const cVector3f& avCameraPos)
+	{
+		const float fRange = apLighting->GetRange();
 
 		tRenderableList *pObjects = apNode->GetObjectList();
 		for(tRenderableListIt it = pObjects->begin(); it != pObjects->end(); ++it)
 		{
 			iRenderable *pObject = *it;
-			if(pObject==NULL) continue;
-			if(pObject->GetRenderType() != eRenderableType_SubMesh) continue;
-			if(pObject->GetVisibleVar()==false) continue;
+			cBoundingVolume *pBV = pObject->GetBoundingVolume();
+			if(IsInLightingRange(pBV->GetWorldCenter(), pBV->GetRadius(), avCameraPos, fRange)==false) continue;
 
-			iVertexBuffer *pVtxBuffer = pObject->GetVertexBuffer();
-			if(pVtxBuffer==NULL) continue;
-
-			int lVertexNum = pVtxBuffer->GetVertexNum();
-			int lIndexNum = pVtxBuffer->GetIndexNum();
-			if(lVertexNum<=0 || lIndexNum<3) continue;
-
-			float *pPositions = pVtxBuffer->GetFloatArray(eVertexBufferElement_Position);
-			unsigned int *pIndices = pVtxBuffer->GetIndices();
-			if(pPositions==NULL || pIndices==NULL) continue;
-
-			int lStride = pVtxBuffer->GetElementNum(eVertexBufferElement_Position);
-			if(lStride<3) continue;
-
-			//Approximate surface albedo from the average diffuse texture color
-			cColor albedo(0.8f, 0.8f, 0.8f, 1.0f);
-			cMaterial *pMaterial = pObject->GetMaterial();
-			if(pMaterial)
-			{
-				iTexture *pDiffuse = pMaterial->GetTexture(eMaterialTexture_Diffuse);
-				if(pDiffuse)
-				{
-					cColor avgColor;
-					if(pDiffuse->GetAverageColor(avgColor))
-					{
-						albedo = cColor(cMath::Clamp(avgColor.r, 0.03f, 1.0f),
-										cMath::Clamp(avgColor.g, 0.03f, 1.0f),
-										cMath::Clamp(avgColor.b, 0.03f, 1.0f), 1.0f);
-					}
-				}
-			}
+			cLightingMesh mesh;
+			if(GetLightingMesh(pObject, &mesh)==false) continue;
 
 			cMatrixf *pMtx = pObject->GetModelMatrix(NULL);
-			avTriangles.reserve(avTriangles.size() + (size_t)(lIndexNum/3));
-
-			for(int i=0; i+2<lIndexNum; i+=3)
-			{
-				cLightingTriangle tri;
-				tri.mvAlbedo[0] = albedo.r;
-				tri.mvAlbedo[1] = albedo.g;
-				tri.mvAlbedo[2] = albedo.b;
-				bool bValid = true;
-				for(int v=0; v<3; ++v)
-				{
-					unsigned int lIdx = pIndices[i+v];
-					if(lIdx >= (unsigned int)lVertexNum) { bValid = false; break; }
-
-					const float *pV = pPositions + (size_t)lIdx * (size_t)lStride;
-					cVector3f vPos(pV[0], pV[1], pV[2]);
-					if(pMtx) vPos = cMath::MatrixMul(*pMtx, vPos);
-
-					float *pDst = v==0 ? tri.mvP0 : (v==1 ? tri.mvP1 : tri.mvP2);
-					pDst[0] = vPos.x;
-					pDst[1] = vPos.y;
-					pDst[2] = vPos.z;
-				}
-				if(bValid) avTriangles.push_back(tri);
-			}
+			apLighting->AddObject(mesh, pMtx ? *pMtx : cMatrixf::Identity, pObject->GetRenderFlagBit(eRenderableFlag_ShadowCaster));
 		}
 
-		tRenderableContainerNodeList *pChildNodes = apNode->GetChildNodeList();
-		for(tRenderableContainerNodeListIt it = pChildNodes->begin(); it != pChildNodes->end(); ++it)
+		tRenderableContainerNodeList *pChildren = apNode->GetChildNodeList();
+		for(tRenderableContainerNodeListIt it = pChildren->begin(); it != pChildren->end(); ++it)
 		{
-			CollectLightingGeometryNode(*it, avTriangles);
+			iRenderableContainerNode *pChild = *it;
+			pChild->UpdateBeforeUse();
+			if(IsInLightingRange(pChild->GetCenter(), pChild->GetRadius(), avCameraPos, fRange)==false) continue;
+
+			AddDynamicObjectsToLighting(pChild, apLighting, avCameraPos);
 		}
 	}
 
 	//-----------------------------------------------------------------------
 
-	void cRendererDeferred::BuildLightingGeometry(iLighting *apLighting)
+	void cRendererDeferred::SetupLighting()
 	{
-		if(apLighting==NULL || mpCurrentWorld==NULL) return;
+		mvLightingShadowLights.clear();
+		mpCurrentLighting = mpLowLevelGraphics->GetLighting();
 
-		std::vector<cLightingTriangle> vTriangles;
-		iRenderableContainer *pContainer = mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Static);
-		if(pContainer)
+		//Reflections only have the normal lights
+		if(mpCurrentLighting && (mpCurrentSettings->mbIsReflection || mpCurrentLighting->IsActive()==false)) mpCurrentLighting = NULL;
+		if(mpCurrentLighting==NULL) return;
+
+		////////////////////////////
+		// New world
+		if(mpCurrentWorld->GetUniqueId() != mlLightingWorldId)
 		{
-			pContainer->UpdateBeforeRendering();
-			CollectLightingGeometryNode(pContainer->GetRoot(), vTriangles);
+			mlLightingWorldId = mpCurrentWorld->GetUniqueId();
+
+			std::vector<cLightingTriangle> vTriangles;
+			iRenderableContainer *pStaticContainer = mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Static);
+			pStaticContainer->UpdateBeforeRendering();
+			AddStaticObjectsToLighting(pStaticContainer->GetRoot(), vTriangles);
+			mpCurrentLighting->SetStaticGeometry(vTriangles.empty() ? NULL : &vTriangles[0], (int)vTriangles.size());
 		}
 
-		apLighting->SetStaticGeometry(vTriangles.empty() ? NULL : &vTriangles[0], (int)vTriangles.size());
+		////////////////////////////
+		// Moving objects and lights
+		mpCurrentLighting->BeginFrame();
+
+		iRenderableContainer *pDynamicContainer = mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Dynamic);
+		pDynamicContainer->UpdateBeforeRendering();
+		AddDynamicObjectsToLighting(pDynamicContainer->GetRoot(), mpCurrentLighting, mpCurrentFrustum->GetOrigin());
+
+		AddLightsToLighting();
 	}
 
 	//-----------------------------------------------------------------------
 
-	void cRendererDeferred::BuildDynamicLightingGeometry(iLighting *apLighting)
+	void cRendererDeferred::AddLightsToLighting()
 	{
-		if(apLighting==NULL || mpCurrentWorld==NULL) return;
+		const cVector3f vCameraPos = mpCurrentFrustum->GetOrigin();
 
-		std::vector<cLightingTriangle> vTriangles;
-		iRenderableContainer *pContainer = mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Dynamic);
-		if(pContainer)
-		{
-			pContainer->UpdateBeforeRendering();
-			CollectLightingGeometryNode(pContainer->GetRoot(), vTriangles);
-		}
-
-		apLighting->SetDynamicGeometry(vTriangles.empty() ? NULL : &vTriangles[0], (int)vTriangles.size());
-	}
-
-	//-----------------------------------------------------------------------
-
-	void cRendererDeferred::AddLightsToLighting(iLighting *apLighting)
-	{
-		if(apLighting==NULL || mpCurrentWorld==NULL) return;
+		std::vector<cLightingShadowCandidate> vCandidates;
+		std::vector<iLight*> vOtherLights;
 
 		tLightList *pLights = mpCurrentWorld->GetLightList();
-		if(pLights==NULL) return;
-
-		////////////////////////////////
-		// Pick the point lights that get ray traced shadows: default falloff, no gobo, visible
-		// in the view frustum and within range of the camera. At most 8 nearest lights are taken
-		// over from the raster deferred pass so the per-pixel shadow ray cost stays bounded.
-		mvLightingHandledPointLights.clear();
-		if(apLighting->SupportsRayTracedPointLights() && mpCurrentFrustum!=NULL)
-		{
-			const float kfPointShadowMaxDist = 18.0f;
-			const int klMaxPointShadowLights = 8;
-
-			class cPointShadowCandidate
-			{
-			public:
-				iLight *mpLight;
-				float mfDistSq;
-			};
-			std::vector<cPointShadowCandidate> vCandidates;
-			cVector3f vCamPos = mpCurrentFrustum->GetOrigin();
-
-			for(tLightListIt it = pLights->begin(); it != pLights->end(); ++it)
-			{
-				iLight *pLight = *it;
-				if(pLight==NULL || pLight->IsVisible()==false) continue;
-				if(pLight->GetLightType() != eLightType_Point) continue;
-				if(pLight->GetGoboTexture()!=NULL) continue;
-				//Darkness eye adaptation light follows the camera and must keep its original look
-				if(pLight->GetName() == "PlayerDarknessAmbient") continue;
-
-				iTexture *pFalloff = pLight->GetFalloffMap();
-				if(pFalloff==NULL || pFalloff->GetName() != "core_falloff_linear") continue;
-
-				if(mpCurrentFrustum->CollideBoundingVolume(pLight->GetBoundingVolume()) == eCollision_Outside) continue;
-
-				float fDistSq = cMath::Vector3DistSqr(pLight->GetWorldPosition(), vCamPos);
-				if(fDistSq > kfPointShadowMaxDist*kfPointShadowMaxDist) continue;
-
-				cPointShadowCandidate cand;
-				cand.mpLight = pLight;
-				cand.mfDistSq = fDistSq;
-				vCandidates.push_back(cand);
-			}
-
-			std::sort(vCandidates.begin(), vCandidates.end(),
-						[](const cPointShadowCandidate &a, const cPointShadowCandidate &b){ return a.mfDistSq < b.mfDistSq; });
-
-			int lCount = (int)vCandidates.size();
-			if(lCount > klMaxPointShadowLights) lCount = klMaxPointShadowLights;
-			iTexture *pFalloffTexture = NULL;
-			for(int i=0; i<lCount; ++i)
-			{
-				mvLightingHandledPointLights.push_back(vCandidates[i].mpLight);
-				if(i==0) pFalloffTexture = vCandidates[i].mpLight->GetFalloffMap();
-			}
-			apLighting->SetPointFalloffTexture(pFalloffTexture);
-		}
-
 		for(tLightListIt it = pLights->begin(); it != pLights->end(); ++it)
 		{
 			iLight *pLight = *it;
-			if(pLight==NULL || pLight->IsVisible()==false) continue;
+			if(pLight->IsVisible()==false) continue;
 
-			cLightingLight light;
-			ConvertLightToLightingPacket(pLight, light);
+			//The light that lets the player see in the dark is part of the gameplay and must look like it always has
+			if(pLight->GetName() == "PlayerDarknessAmbient") continue;
 
-			if(std::find(mvLightingHandledPointLights.begin(), mvLightingHandledPointLights.end(), pLight) != mvLightingHandledPointLights.end())
-				light.mvParams[3] = 1.0f;	//Handled by the lighting layer direct shadow pass
-
-			apLighting->AddLight(light);
+			cLightingShadowCandidate candidate;
+			candidate.mpLight = pLight;
+			candidate.mfDistance = cMath::Vector3Dist(pLight->GetWorldPosition(), vCameraPos);
+			if(	pLight->GetLightType() == eLightType_Point && pLight->GetGoboTexture()==NULL && pLight->GetFalloffMap()==mpLightingFalloffMap &&
+				candidate.mfDistance < gfLightingMaxShadowDistance &&
+				mpCurrentFrustum->CollideBoundingVolume(pLight->GetBoundingVolume()) != eCollision_Outside)
+			{
+				vCandidates.push_back(candidate);
+			}
+			else
+			{
+				cBoundingVolume *pBV = pLight->GetBoundingVolume();
+				if(IsInLightingRange(pBV->GetWorldCenter(), pBV->GetRadius(), vCameraPos, mpCurrentLighting->GetRange())) vOtherLights.push_back(pLight);
+			}
 		}
+
+		////////////////////////////
+		// Closest point lights get shadows. The first that does not get any sets the distance where there are none left.
+		std::sort(vCandidates.begin(), vCandidates.end(), SortFunc_LightingShadowCandidate);
+
+		const size_t lMaxShadowLights = mpCurrentLighting->GetMaxShadowLights();
+		float fMaxDistance = gfLightingMaxShadowDistance;
+		if(vCandidates.size() > lMaxShadowLights) fMaxDistance = vCandidates[lMaxShadowLights].mfDistance;
+
+		cLightingLight lightData;
+		for(size_t i=0; i<vCandidates.size(); ++i)
+		{
+			iLight *pLight = vCandidates[i].mpLight;
+			if(i >= lMaxShadowLights)
+			{
+				vOtherLights.push_back(pLight);
+				continue;
+			}
+
+			GetLightingLight(pLight, &lightData);
+			lightData.mvParams[2] = cMath::Clamp((fMaxDistance - vCandidates[i].mfDistance) / gfLightingShadowFadeLength, 0.0f, 1.0f);
+			mpCurrentLighting->AddShadowLight(lightData);
+			mvLightingShadowLights.push_back(pLight);
+		}
+
+		for(size_t i=0; i<vOtherLights.size(); ++i)
+		{
+			GetLightingLight(vOtherLights[i], &lightData);
+			mpCurrentLighting->AddLight(lightData);
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::RenderLighting()
+	{
+		if(mpCurrentLighting==NULL) return;
+
+		cLightingFrame frame;
+		cMatrixf mtxInvView = cMath::MatrixInverse(mpCurrentFrustum->GetViewMatrix());
+		memcpy(frame.mvInvView, mtxInvView.v, sizeof(frame.mvInvView));
+		memcpy(frame.mvProjection, mpCurrentFrustum->GetProjectionMatrix().v, sizeof(frame.mvProjection));
+		memcpy(frame.mvCameraPos, mpCurrentFrustum->GetOrigin().v, sizeof(frame.mvCameraPos));
+		frame.mfFarPlane = mpCurrentFrustum->GetFarPlane();
+		frame.mlScreenWidth = mvRenderTargetSize.x;
+		frame.mlScreenHeight = mvRenderTargetSize.y;
+
+		iTexture *pGBufferTextures[4] = { GetBufferTexture(0), GetBufferTexture(1), GetBufferTexture(2), mlNumOfGBufferTextures==4 ? GetBufferTexture(3) : NULL };
+		mpCurrentLighting->RenderFrame(frame, pGBufferTextures, mpLightingFalloffMap, mpAccumBuffer);
 	}
 
 	//-----------------------------------------------------------------------
@@ -1987,11 +1989,8 @@ namespace hpl {
 		{
 			iLight* pLight = mpCurrentRenderList->GetLight(i);
 
-			//Point lights taken over by the lighting layer (ray traced shadows) are not rendered by
-			//the raster deferred light pass; reflections still use the unshadowed raster path.
-			if(mpCurrentSettings->mbIsReflection==false &&
-				std::find(mvLightingHandledPointLights.begin(), mvLightingHandledPointLights.end(), pLight) != mvLightingHandledPointLights.end())
-				continue;
+			//Lights with ray traced shadows are not rendered here
+			if(std::find(mvLightingShadowLights.begin(), mvLightingShadowLights.end(), pLight) != mvLightingShadowLights.end()) continue;
 
 			cDeferredLight* pLightData = hplNew( cDeferredLight, () );
 			eLightType lightType = pLight->GetLightType();

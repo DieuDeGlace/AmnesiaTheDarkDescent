@@ -228,13 +228,17 @@ namespace hpl {
 		void RenderGbufferContent();
 		void RenderReflectionContent();
 
-		void AddLightsToLighting(iLighting *apLighting);
-		void BuildLightingGeometry(iLighting *apLighting);
-		void BuildDynamicLightingGeometry(iLighting *apLighting);
+		/**
+		 * Ray traced lighting. Must be set up before SetupLightsAndRenderQueries, that skips the lights it draws.
+		 */
+		void SetupLighting();
+		void AddLightsToLighting();
+		void RenderLighting();
 
-		cWorld *mpLightingWorld;	//World the lighting static geometry was built for
-		int mlLightingDynamicCounter;	//Frames until the dynamic lighting geometry is refreshed again
-		std::vector<iLight*> mvLightingHandledPointLights;	//Point lights rendered with ray traced shadows by the lighting layer
+		iLighting *mpCurrentLighting;				//NULL if not used in this rendering
+		iTexture *mpLightingFalloffMap;
+		unsigned int mlLightingWorldId;				//World that the static geometry was made from
+		std::vector<iLight*> mvLightingShadowLights;	//Lights with ray traced shadows this frame
 
 		////////////////
 		//Draw helpers

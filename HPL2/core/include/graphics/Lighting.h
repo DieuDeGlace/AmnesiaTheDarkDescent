@@ -20,16 +20,18 @@
 #ifndef HPL_LIGHTING_H
 #define HPL_LIGHTING_H
 
+#include "graphics/GraphicsTypes.h"
+#include "math/MathTypes.h"
+
 namespace hpl {
 
 	class iTexture;
 	class iFrameBuffer;
-	class iLight;
 
 	//-----------------------------------------
 
 	/**
-	 * Light types written to the GPU light packet. Point/spot/box match eLightType.
+	 * Light types written to the GPU light data. Point/spot/box match eLightType.
 	 */
 	enum eLightingLightType
 	{
@@ -39,11 +41,35 @@ namespace hpl {
 		eLightingLightType_Directional,
 	};
 
+	enum eLightingQuality
+	{
+		eLightingQuality_Off,		//Only the original deferred lights
+		eLightingQuality_Low,
+		eLightingQuality_Medium,
+		eLightingQuality_High,
+		eLightingQuality_LastEnum,
+	};
+
+	//-----------------------------------------
+
+	class cLightingSettings
+	{
+	public:
+		cLightingSettings() :	mQuality(eLightingQuality_Medium), mbShadows(true), mShadowQuality(eShadowMapQuality_Medium),
+								mShadowResolution(eShadowMapResolution_High), mbSoftwareRays(false) {}
+
+		eLightingQuality mQuality;					//Indirect light: size of the probe grid, number of rays and screen resolution
+		bool mbShadows;								//If there are any ray traced shadows
+		eShadowMapQuality mShadowQuality;			//Edges of the ray traced shadows: hard, soft or soft with more rays
+		eShadowMapResolution mShadowResolution;		//Screen resolution the shadow rays are traced in
+		bool mbSoftwareRays;						//Do not use ray tracing hardware even if there is any
+	};
+
 	//-----------------------------------------
 
 	/**
-	 * One renderer-side copy of a scene light. Gameplay light fields are only read, never written.
-	 * 20 floats, 80 bytes, every vector 16 byte aligned. Matches the GLSL std430 layout.
+	 * Copy of a scene light. The gameplay light is only read, never changed.
+	 * Same layout as cLight in the shaders, 80 bytes.
 	 */
 	class cLightingLight
 	{
@@ -51,14 +77,14 @@ namespace hpl {
 		float mvPositionRadius[4];		//xyz world position, w radius
 		float mvDirectionHalfAngle[4];	//xyz normalized direction, w cos(half FOV) for spots
 		float mvDiffuse[4];				//rgba diffuse color
-		float mvParams[4];				//x source radius, y eLightingLightType, z cast shadows, w unused
-		float mvBoxExtents[4];			//xyz half extents for box lights, w unused
+		float mvParams[4];				//x source radius, y eLightingLightType, z shadow strength 0-1 (only used by AddShadowLight)
+		float mvBoxExtents[4];			//xyz size of box lights
 	};
 
 	//-----------------------------------------
 
 	/**
-	 * One world-space triangle of the static scene geometry, used to build the lighting BVH.
+	 * A world space triangle of the static geometry. Counter clockwise seen from the front.
 	 */
 	class cLightingTriangle
 	{
@@ -66,86 +92,102 @@ namespace hpl {
 		float mvP0[3];
 		float mvP1[3];
 		float mvP2[3];
-		float mvAlbedo[3];	//approximate surface reflectance (average material diffuse color)
+		float mvAlbedo[3];	//Average color of the material
+		bool mbCastShadows;
 	};
 
 	//-----------------------------------------
 
 	/**
-	 * Per-frame camera and screen data handed to the lighting system together with the G-buffer.
+	 * Triangles of a moving object, in object space. The arrays are only read during AddObject.
+	 */
+	class cLightingMesh
+	{
+	public:
+		unsigned int mlId;			//Objects with the same id share the geometry
+		unsigned int mlVersion;		//A new version means that the vertices have moved
+		const float *mpPositions;
+		int mlPositionStride;		//In floats
+		const float *mpNormals;		//3 floats each. Tells the front from the back, may be NULL
+		int mlVertexNum;
+		const unsigned int *mpIndices;
+		int mlIndexNum;
+		float mvAlbedo[3];
+	};
+
+	//-----------------------------------------
+
+	/**
+	 * Camera and screen data of a frame. Matrices are row major like cMatrixf.
 	 */
 	class cLightingFrame
 	{
 	public:
-		float mvView[16];		//row major, as cMatrixf
-		float mvProjection[16];	//row major, as cMatrixf
-		float mfNearPlane;
+		float mvProjection[16];
+		float mvInvView[16];
+		float mvCameraPos[3];
 		float mfFarPlane;
 		int mlScreenWidth;
 		int mlScreenHeight;
-		float mvInvView[16];	//row major inverse view, as cMatrixf
-		float mvCameraPos[4];	//xyz world camera position
 	};
 
 	//-----------------------------------------
 
 	/**
-	 * Engine-owned lighting passes (world-space GI, optional ray traced shadows). The backend
-	 * implements it; iLowLevelGraphics::GetLighting returns NULL when there is none (e.g. OpenGL).
+	 * Ray traced lighting on top of the deferred renderer: indirect light and shadows for point lights.
+	 * iLowLevelGraphics::GetLighting returns NULL when the backend has none (OpenGL).
+	 *
+	 * Each frame: BeginFrame, then AddObject, AddLight and AddShadowLight for all that is in range,
+	 * and RenderFrame when the other lights are in the accumulation buffer.
 	 */
 	class iLighting
 	{
 	public:
 		virtual ~iLighting(){}
 
-		virtual bool IsAvailable() = 0;
+		/**
+		 * Can be changed at any time between frames.
+		 */
+		virtual void SetSettings(const cLightingSettings& aSettings) = 0;
+		virtual const cLightingSettings& GetSettings() = 0;
 
 		/**
-		 * True when point lights can be rendered with ray traced shadows by the lighting layer
-		 * (hardware ray query and the direct point shadow pass are available).
+		 * False when turned off or not supported. Nothing else needs to be called then.
 		 */
-		virtual bool SupportsRayTracedPointLights() = 0;
+		virtual bool IsActive() = 0;
 
 		/**
-		 * Falloff lookup texture (core_falloff_linear) used by the handled point lights.
+		 * How far from the camera geometry and lights matter.
 		 */
-		virtual void SetPointFalloffTexture(iTexture *apTexture) = 0;
+		virtual float GetRange() = 0;
+		/**
+		 * The number of lights AddShadowLight takes each frame. 0 if shadows are turned off.
+		 */
+		virtual int GetMaxShadowLights() = 0;
 
 		/**
-		 * Start of a main-viewport frame. Clears the collected lights.
+		 * Replaces all geometry, done when the world changes. The triangles are copied.
 		 */
+		virtual void SetStaticGeometry(const cLightingTriangle *apTriangles, int alTriangleNum) = 0;
+
 		virtual void BeginFrame() = 0;
+		virtual void AddObject(const cLightingMesh& aMesh, const cMatrixf& a_mtxWorld, bool abCastShadows) = 0;
+		/**
+		 * A light that the deferred renderer draws, only used for indirect light.
+		 */
+		virtual void AddLight(const cLightingLight& aLight) = 0;
+		/**
+		 * A point light drawn here with ray traced shadows, the deferred renderer must skip it.
+		 */
+		virtual void AddShadowLight(const cLightingLight& aLight) = 0;
 
 		/**
-		 * Adds a renderer-side copy of a scene light for this frame.
+		 * Adds the light to the accumulation buffer.
+		 * \param apGBufferTextures color, normal, depth and specular (NULL when there are 3 G-buffer textures).
+		 * \param apFalloffMap falloff of the shadow lights, must be set even if there are none.
 		 */
-		virtual void AddLight(const cLightingLight &aLight) = 0;
-
-		/**
-		 * Replaces the static world geometry used for ray traversal (map load / world change).
-		 * The triangles are copied; the caller may free them after the call.
-		 */
-		virtual void SetStaticGeometry(const cLightingTriangle *apTriangles, int alTriangleCount) = 0;
-
-		/**
-		 * Replaces the dynamic world geometry (moving objects) used for ray traversal. Called at
-		 * most every few frames; an empty list removes the dynamic geometry.
-		 */
-		virtual void SetDynamicGeometry(const cLightingTriangle *apTriangles, int alTriangleCount) = 0;
-
-		/**
-		 * G-buffer and camera data are ready, called after the G-buffer pass and before direct light
-		 * accumulation. apGBufferTextures are the four deferred G-buffer textures.
-		 */
-		virtual void SetGBuffer(	const cLightingFrame &aFrame,
-									const iTexture *apGBufferTextures[4],
-									iFrameBuffer *apGBufferFrameBuffer,
-									iFrameBuffer *apAccumBuffer) = 0;
-
-		/**
-		 * Called after direct lights have been accumulated into the accumulation buffer.
-		 */
-		virtual void RenderFrame() = 0;
+		virtual void RenderFrame(	const cLightingFrame& aFrame, iTexture *apGBufferTextures[4],
+									iTexture *apFalloffMap, iFrameBuffer *apAccumBuffer) = 0;
 	};
 
 	//-----------------------------------------

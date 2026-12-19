@@ -54,6 +54,7 @@ namespace hpl {
 		eVulkanDeferredType_Pipeline,
 		eVulkanDeferredType_ShaderModule,
 		eVulkanDeferredType_QueryPool,
+		eVulkanDeferredType_AccelerationStructure,
 	};
 
 	class cVulkanDeferredDelete
@@ -185,6 +186,10 @@ namespace hpl {
 		 * Makes all writes before this visible to everything after. Not allowed while rendering.
 		 */
 		static void AddFullBarrier(VkCommandBuffer aCmd);
+		/**
+		 * Makes what compute shaders have written visible to the compute shaders after. Cheaper than a full barrier.
+		 */
+		static void AddComputeBarrier(VkCommandBuffer aCmd);
 
 	private:
 		bool PickPhysicalDevice(VkSurfaceKHR aSurface);
@@ -225,6 +230,7 @@ namespace hpl {
 		bool mbOcclusionQueryPrecise;
 		bool mbRayQuery;			//Hardware ray tracing (VK_KHR_acceleration_structure + VK_KHR_ray_query)
 		bool mbBufferDeviceAddress;
+		PFN_vkDestroyAccelerationStructureKHR mpDestroyAccelerationStructure;
 		PFN_vkCmdPushDescriptorSetKHR mpCmdPushDescriptorSet;
 	};
 

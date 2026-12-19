@@ -110,6 +110,9 @@ namespace hpl {
 		mpAI = apAI;
 		mpHaptic = apHaptic;
 
+		static unsigned int lNextUniqueId = 0;
+		mlUniqueId = ++lNextUniqueId;
+
 		mpRootNode = hplNew( cNode3D, () );
 
 		msName=asName;

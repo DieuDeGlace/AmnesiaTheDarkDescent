@@ -71,18 +71,7 @@ Build fixes made during this milestone:
 - `VulkanComputeTest`: PASS, 0 validation errors. Covers `cVulkanCompute` (GLSL 450 compute shader via
   shaderc, push descriptors, push constants, dispatch, storage-buffer readback) and prints whether
   the device has hardware ray query.
-- `VulkanLightingTest`: PASS, 0 validation errors. Covers `cVulkanLighting`: per-frame light packet
-  buffer, capacity clamp, frame view/projection data and G-buffer hook storage.
-- `VulkanRayTraceTest`: PASS, 0 validation errors. Covers `cVulkanBvh` (builder + CPU reference),
-  the software traversal compute shader and the hardware ray-query path (`cVulkanAccelStructure`)
-  on the same scene and rays.
-- `VulkanGiTest`: PASS, 0 validation errors. Covers the M3a GI passes: probe update (software BVH
-  and hardware ray query agree on a floor + point light scene, lit probes above the floor, dark
-  below), dynamic geometry, the hardware-filtered probe textures, the half-res gather and bilateral
-  upsample.
-- `VulkanPointShadowTest`: PASS, 0 validation errors. Covers both the hardware ray query direct
-  point shadow pass and the software BVH mask + shade fallback: contribution added when visible,
-  blocked with a dynamic occluder (TLAS / dynamic BVH buffers), restored when removed.
+- `VulkanLightingTest` and `VulkanRayTraceTest`: PASS, 0 validation errors. See `docs/LIGHTING_PLAN.md`.
 - `VulkanShaderTranslatorTest`: 114/127 compile (it still exits with 0, read the count). The 13 are preprocessor
   variants of game shaders that reference undeclared local variables. The test enables defines one at a
   time, so a variant that lacks a required base define (for example `deferred_light_frag.glsl`
@@ -112,40 +101,12 @@ Build fixes made during this milestone:
    - Set the environment variable `HPL_VULKAN_VALIDATION=1` to get validation messages in the log.
 2. Compare with OpenGL: main menu, then each map.
 
-Lighting: see `docs/LIGHTING_PLAN.md`. M1 is in: `cVulkanDevice` detects and enables hardware ray
-query when available (`GetRayQuerySupported()`), `cVulkanCompute` gives engine-owned GLSL 450
-compute pipelines, and `cVulkanLighting` collects per-frame light packets plus the G-buffer/camera
-hook from `cRendererDeferred` (`iLowLevelGraphics::GetLighting`; NULL on OpenGL). M2a is in: static
-BVH builder, software traversal compute shader and hardware ray-query acceleration structures, all
-tested against a CPU reference. M2b is in: `cRendererDeferred::BuildLightingGeometry` collects the
-visible static submesh triangles of the world (static container, world-transformed) once per world
-change and `cVulkanLighting::SetStaticGeometry` builds/uploads the BVH nodes and triangles and the
-acceleration structures; it logs `Lighting static geometry: ...` on map load. M3a is in: after direct
-light accumulation `cVulkanLighting::RenderFrame` ends dynamic rendering, updates a camera-centered
-world-space irradiance probe grid (SH L1, hardware ray query when available else software BVH),
-then gathers the probe field into the accumulation RGBA8 buffer in compute. It needs the 32-bit
-RGBA G-buffer/accumulation buffers (the default) and logs `Lighting GI compute ready: ... (grid ..,
-.. rays, update 1/..)` at startup. Bounce shading tests up to two strongest shadow-casting lights
-per hit, handles box lights inside their volume and uses per-triangle albedo from the average
-diffuse texture color. Probe updates are amortized (a slice per frame; full refresh when the world
-or grid origin changes); `HPL_LIGHTING_QUALITY=low|medium|high` selects the preset. Dynamic
-submeshes are collected from the dynamic container every 4th frame into a second BVH and a
-two-instance TLAS (static custom index 0, dynamic 1), so moving objects occlude and bounce GI in
-both traversal paths. Probe SH data is also stored in four hardware-filtered RGBA16F 3D textures:
-the gather runs at reduced resolution (1/4 low, 1/2 medium, 1/1 high) using four trilinear
-texture fetches, then a depth-aware joint bilateral upsample adds the indirect result to the
-accumulation buffer. Shadows: the original raster shadow maps stay for spot lights; the nearest
-point lights within 18 m with the default falloff and no gobo (candles/torches) are taken over from
-the raster deferred pass (max 8 per main view) and rendered with ray traced shadows into the
-accumulation buffer; `PlayerDarknessAmbient` is excluded. With hardware ray query the shadow ray is
-traced in a compute pass; otherwise (or with `HPL_POINT_SHADOWS=sw`) a reduced-resolution software
-BVH shadow mask is traced and bilinearly filtered during full-res shading. Gameplay lighting and
-the sanity system must stay untouched (see the lighting plan).
+Lighting: see `docs/LIGHTING_PLAN.md`.
 
 Fixed: the default game config uses 3 G-buffer targets (`NumOfGBufferTextures=3`), where specular is
 packed in normal/depth alpha and the 4th G-buffer texture is never created. `GetBufferTexture` now
 returns NULL past the created count (and `mpGBufferTexture` is zero-initialized), and the point
-shadow shaders pick specular from GB3 or the packed alpha path via a push constant flag. This
+shadow shaders pick specular from GB3 or the packed alpha path. This
 fixes the startup crash (`mpGBufferTextures[3]` was uninitialized memory).
 
 ## Known gaps and risks

@@ -82,7 +82,7 @@ namespace hpl {
 		virtual int GetMultisampling()=0;
 
 		/**
-		 * Engine-owned lighting passes, NULL for backends without one.
+		 * Ray traced lighting, NULL if the backend has none.
 		 */
 		virtual iLighting* GetLighting(){ return NULL; }
 		

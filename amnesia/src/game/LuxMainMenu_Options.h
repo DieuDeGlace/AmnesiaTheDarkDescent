@@ -165,9 +165,9 @@ private:
 
 	cWidgetCheckBox *mpChBWorldReflection;
 	cWidgetCheckBox *mpChBRefraction;
+	cWidgetComboBox *mpCBLighting;
 
 	cWidgetComboBox *mpCBAnisotropy;
-	cWidgetCheckBox *mpChBParallax;
 	cWidgetComboBox *mpCBParallaxQuality;
 	
 	cWidgetCheckBox *mpChEdgeSmooth;
