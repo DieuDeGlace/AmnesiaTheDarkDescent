@@ -42,6 +42,7 @@ namespace hpl {
 	class iTexture;
 	class iLight;
 	class iLighting;
+	class cWorld;
 	class cSubMeshEntity;
 	
 	//---------------------------------------------
@@ -228,6 +229,9 @@ namespace hpl {
 		void RenderReflectionContent();
 
 		void AddLightsToLighting(iLighting *apLighting);
+		void BuildLightingGeometry(iLighting *apLighting);
+
+		cWorld *mpLightingWorld;	//World the lighting static geometry was built for
 
 		////////////////
 		//Draw helpers

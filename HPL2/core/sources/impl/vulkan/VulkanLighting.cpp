@@ -24,6 +24,7 @@
 #include "system/LowLevelSystem.h"
 
 #include <string.h>
+#include <vector>
 
 namespace hpl {
 
@@ -64,6 +65,10 @@ namespace hpl {
 		  mpGBufferFrameBuffer(NULL),
 		  mpAccumBuffer(NULL)
 	{
+		mVNodeBuffer = VK_NULL_HANDLE;
+		mpVNodeAlloc = NULL;
+		mVTriangleBuffer = VK_NULL_HANDLE;
+		mpVTriangleAlloc = NULL;
 		for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
 		{
 			mvLightBuffer[i] = VK_NULL_HANDLE;
@@ -119,8 +124,15 @@ namespace hpl {
 
 	void cVulkanLighting::Destroy()
 	{
+		mAccelStructure.Destroy();
 		if(mpDevice)
 		{
+			if(mVNodeBuffer) mpDevice->DestroyBuffer(mVNodeBuffer, mpVNodeAlloc);
+			if(mVTriangleBuffer) mpDevice->DestroyBuffer(mVTriangleBuffer, mpVTriangleAlloc);
+			mVNodeBuffer = VK_NULL_HANDLE;
+			mpVNodeAlloc = NULL;
+			mVTriangleBuffer = VK_NULL_HANDLE;
+			mpVTriangleAlloc = NULL;
 			for(int i=0; i<kVulkanMaxFramesInFlight; ++i)
 			{
 				if(mvLightBuffer[i]) mpDevice->DestroyBuffer(mvLightBuffer[i], mvpLightAlloc[i]);
@@ -139,6 +151,85 @@ namespace hpl {
 		mbFrameRendered = false;
 		mlLightCount = 0;
 		mlFrameIndex = 0;
+		mStaticBvh.Clear();
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanLighting::SetStaticGeometry(const cLightingTriangle *apTriangles, int alTriangleCount)
+	{
+		if(mpDevice==NULL) return;
+
+		//Drop the previous world
+		mAccelStructure.Destroy();
+		if(mVNodeBuffer) mpDevice->DestroyBuffer(mVNodeBuffer, mpVNodeAlloc);
+		if(mVTriangleBuffer) mpDevice->DestroyBuffer(mVTriangleBuffer, mpVTriangleAlloc);
+		mVNodeBuffer = VK_NULL_HANDLE;
+		mpVNodeAlloc = NULL;
+		mVTriangleBuffer = VK_NULL_HANDLE;
+		mpVTriangleAlloc = NULL;
+		mStaticBvh.Clear();
+
+		if(apTriangles==NULL || alTriangleCount<=0) return;
+
+		//Convert to the padded BVH triangle layout
+		std::vector<cVulkanBvhTriangle> vTriangles(alTriangleCount);
+		for(int i=0; i<alTriangleCount; ++i)
+		{
+			cVulkanBvhTriangle &dst = vTriangles[i];
+			const cLightingTriangle &src = apTriangles[i];
+			memset(&dst, 0, sizeof(dst));
+			for(int a=0; a<3; ++a)
+			{
+				dst.mvP0[a] = src.mvP0[a];
+				dst.mvP1[a] = src.mvP1[a];
+				dst.mvP2[a] = src.mvP2[a];
+			}
+		}
+
+		if(mStaticBvh.Build(&vTriangles[0], alTriangleCount)==false)
+		{
+			Error("Could not build the lighting BVH\n");
+			return;
+		}
+
+		const int lNodeCount = mStaticBvh.GetNodeCount();
+		const int lTriangleCount = mStaticBvh.GetTriangleCount();
+		const VkDeviceSize lNodeBytes = (VkDeviceSize)lNodeCount * sizeof(cVulkanBvhNode);
+		const VkDeviceSize lTriangleBytes = (VkDeviceSize)lTriangleCount * sizeof(cVulkanBvhTriangle);
+
+		void *pNodeData = NULL;
+		if(mpDevice->CreateMappedBuffer(lNodeBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false,
+										&mVNodeBuffer, &mpVNodeAlloc, &pNodeData)==false)
+		{
+			Error("Could not create the lighting BVH node buffer\n");
+			mStaticBvh.Clear();
+			return;
+		}
+		memcpy(pNodeData, mStaticBvh.GetNodes(), (size_t)lNodeBytes);
+
+		void *pTriangleData = NULL;
+		if(mpDevice->CreateMappedBuffer(lTriangleBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false,
+										&mVTriangleBuffer, &mpVTriangleAlloc, &pTriangleData)==false)
+		{
+			Error("Could not create the lighting BVH triangle buffer\n");
+			mpDevice->DestroyBuffer(mVNodeBuffer, mpVNodeAlloc);
+			mVNodeBuffer = VK_NULL_HANDLE;
+			mpVNodeAlloc = NULL;
+			mStaticBvh.Clear();
+			return;
+		}
+		memcpy(pTriangleData, mStaticBvh.GetTriangles(), (size_t)lTriangleBytes);
+
+		bool bHardware = false;
+		if(mpDevice->GetRayQuerySupported())
+		{
+			bHardware = mAccelStructure.Create(mpDevice, &vTriangles[0], alTriangleCount);
+			if(bHardware==false) Warning("Could not build the lighting acceleration structures, using software traversal\n");
+		}
+
+		Log(" Lighting static geometry: %d triangles, %d BVH nodes, hardware ray query %s\n",
+			lTriangleCount, lNodeCount, bHardware ? "yes" : "no");
 	}
 
 	//-----------------------------------------------------------------------

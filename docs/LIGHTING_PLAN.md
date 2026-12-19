@@ -77,8 +77,9 @@ separate ray-traced value, which is where its sanity behaviour diverges. We do n
 - [x] **M2a** static BVH builder (`cVulkanBvh`), CPU reference trace, software traversal compute
       shader and hardware ray-query path (`cVulkanAccelStructure`) behind `GetRayQuerySupported()`;
       covered by `VulkanRayTraceTest`
-- [ ] **M2b** collect static scene render meshes from the world into the BVH and upload the nodes,
-      triangles and acceleration structure from `cVulkanLighting`
+- [x] **M2b** collect static scene render meshes from the world into the BVH and upload the nodes,
+      triangles and acceleration structure from `cVulkanLighting` (`BuildLightingGeometry` in
+      `cRendererDeferred` walks the static container once per world; dynamic objects still to come)
 - [ ] **M3** radiance cascade passes + a-trous + screen-space gather for indirect diffuse
 - [ ] **M4** optional ray-traced shadows, quality presets, auto-performance scaling
 

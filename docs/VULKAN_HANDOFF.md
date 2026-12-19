@@ -110,8 +110,12 @@ query when available (`GetRayQuerySupported()`), `cVulkanCompute` gives engine-o
 compute pipelines, and `cVulkanLighting` collects per-frame light packets plus the G-buffer/camera
 hook from `cRendererDeferred` (`iLowLevelGraphics::GetLighting`; NULL on OpenGL). M2a is in: static
 BVH builder, software traversal compute shader and hardware ray-query acceleration structures, all
-tested against a CPU reference. Next is M2b: collect scene render meshes into the BVH from
-`cVulkanLighting`. Gameplay lighting and the sanity system must stay untouched (see the lighting
+tested against a CPU reference. M2b is in: `cRendererDeferred::BuildLightingGeometry` collects the
+visible static submesh triangles of the world (static container, world-transformed) once per world
+change and `cVulkanLighting::SetStaticGeometry` builds/uploads the BVH nodes and triangles and the
+acceleration structures; it logs `Lighting static geometry: ...` on map load. Dynamic objects and
+translucent materials are not in the BVH yet. Next is M3: radiance cascade passes and the
+screen-space gather. Gameplay lighting and the sanity system must stay untouched (see the lighting
 plan).
 
 ## Known gaps and risks

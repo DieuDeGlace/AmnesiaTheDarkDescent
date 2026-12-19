@@ -57,6 +57,19 @@ namespace hpl {
 	//-----------------------------------------
 
 	/**
+	 * One world-space triangle of the static scene geometry, used to build the lighting BVH.
+	 */
+	class cLightingTriangle
+	{
+	public:
+		float mvP0[3];
+		float mvP1[3];
+		float mvP2[3];
+	};
+
+	//-----------------------------------------
+
+	/**
 	 * Per-frame camera and screen data handed to the lighting system together with the G-buffer.
 	 */
 	class cLightingFrame
@@ -92,6 +105,12 @@ namespace hpl {
 		 * Adds a renderer-side copy of a scene light for this frame.
 		 */
 		virtual void AddLight(const cLightingLight &aLight) = 0;
+
+		/**
+		 * Replaces the static world geometry used for ray traversal (map load / world change).
+		 * The triangles are copied; the caller may free them after the call.
+		 */
+		virtual void SetStaticGeometry(const cLightingTriangle *apTriangles, int alTriangleCount) = 0;
 
 		/**
 		 * G-buffer and camera data are ready, called after the G-buffer pass and before direct light

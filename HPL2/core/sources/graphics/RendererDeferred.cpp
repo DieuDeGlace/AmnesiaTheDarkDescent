@@ -198,6 +198,8 @@ namespace hpl {
 		mlMaxBatchLights = 100;
 
 		mbReflectionTextureCleared = false;
+
+		mpLightingWorld = NULL;
 	}
 
 	//-----------------------------------------------------------------------
@@ -853,6 +855,11 @@ namespace hpl {
 		iLighting *pLighting = mpLowLevelGraphics->GetLighting();
 		if(pLighting && mpCurrentSettings->mbIsReflection==false)
 		{
+			if(mpCurrentWorld != mpLightingWorld)
+			{
+				BuildLightingGeometry(pLighting);
+				mpLightingWorld = mpCurrentWorld;
+			}
 			pLighting->BeginFrame();
 			AddLightsToLighting(pLighting);
 		}
@@ -1708,6 +1715,83 @@ namespace hpl {
 		aLight.mvDirectionHalfAngle[0] = vDir.x;
 		aLight.mvDirectionHalfAngle[1] = vDir.y;
 		aLight.mvDirectionHalfAngle[2] = vDir.z;
+	}
+
+	//-----------------------------------------------------------------------
+
+	static void CollectLightingGeometryNode(iRenderableContainerNode *apNode, std::vector<cLightingTriangle> &avTriangles)
+	{
+		if(apNode==NULL) return;
+
+		tRenderableList *pObjects = apNode->GetObjectList();
+		for(tRenderableListIt it = pObjects->begin(); it != pObjects->end(); ++it)
+		{
+			iRenderable *pObject = *it;
+			if(pObject==NULL) continue;
+			if(pObject->GetRenderType() != eRenderableType_SubMesh) continue;
+			if(pObject->GetVisibleVar()==false) continue;
+
+			iVertexBuffer *pVtxBuffer = pObject->GetVertexBuffer();
+			if(pVtxBuffer==NULL) continue;
+
+			int lVertexNum = pVtxBuffer->GetVertexNum();
+			int lIndexNum = pVtxBuffer->GetIndexNum();
+			if(lVertexNum<=0 || lIndexNum<3) continue;
+
+			float *pPositions = pVtxBuffer->GetFloatArray(eVertexBufferElement_Position);
+			unsigned int *pIndices = pVtxBuffer->GetIndices();
+			if(pPositions==NULL || pIndices==NULL) continue;
+
+			int lStride = pVtxBuffer->GetElementNum(eVertexBufferElement_Position);
+			if(lStride<3) continue;
+
+			cMatrixf *pMtx = pObject->GetModelMatrix(NULL);
+			avTriangles.reserve(avTriangles.size() + (size_t)(lIndexNum/3));
+
+			for(int i=0; i+2<lIndexNum; i+=3)
+			{
+				cLightingTriangle tri;
+				bool bValid = true;
+				for(int v=0; v<3; ++v)
+				{
+					unsigned int lIdx = pIndices[i+v];
+					if(lIdx >= (unsigned int)lVertexNum) { bValid = false; break; }
+
+					const float *pV = pPositions + (size_t)lIdx * (size_t)lStride;
+					cVector3f vPos(pV[0], pV[1], pV[2]);
+					if(pMtx) vPos = cMath::MatrixMul(*pMtx, vPos);
+
+					float *pDst = v==0 ? tri.mvP0 : (v==1 ? tri.mvP1 : tri.mvP2);
+					pDst[0] = vPos.x;
+					pDst[1] = vPos.y;
+					pDst[2] = vPos.z;
+				}
+				if(bValid) avTriangles.push_back(tri);
+			}
+		}
+
+		tRenderableContainerNodeList *pChildNodes = apNode->GetChildNodeList();
+		for(tRenderableContainerNodeListIt it = pChildNodes->begin(); it != pChildNodes->end(); ++it)
+		{
+			CollectLightingGeometryNode(*it, avTriangles);
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::BuildLightingGeometry(iLighting *apLighting)
+	{
+		if(apLighting==NULL || mpCurrentWorld==NULL) return;
+
+		std::vector<cLightingTriangle> vTriangles;
+		iRenderableContainer *pContainer = mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Static);
+		if(pContainer)
+		{
+			pContainer->UpdateBeforeRendering();
+			CollectLightingGeometryNode(pContainer->GetRoot(), vTriangles);
+		}
+
+		apLighting->SetStaticGeometry(vTriangles.empty() ? NULL : &vTriangles[0], (int)vTriangles.size());
 	}
 
 	//-----------------------------------------------------------------------

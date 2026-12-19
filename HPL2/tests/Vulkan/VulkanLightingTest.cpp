@@ -148,6 +148,27 @@ int main(int argc, char *argv[])
 	device.EndFrame();
 	device.WaitIdle();
 
+	////////////////////////////
+	// Static world geometry BVH
+	cLightingTriangle vGeometry[2];
+	memset(vGeometry, 0, sizeof(vGeometry));
+	vGeometry[0].mvP0[0] = -10.0f; vGeometry[0].mvP1[0] = 10.0f; vGeometry[0].mvP1[2] = 10.0f;
+	vGeometry[0].mvP2[0] = -10.0f; vGeometry[0].mvP2[2] = 10.0f;
+	vGeometry[1].mvP0[1] = 1.0f; vGeometry[1].mvP1[1] = 2.0f; vGeometry[1].mvP1[2] = 3.0f;
+
+	lighting.SetStaticGeometry(vGeometry, 2);
+	Check(lighting.GetStaticTriangleCount()==2, "static geometry triangle count");
+	Check(lighting.GetStaticBvh().GetNodeCount() > 0, "static geometry BVH nodes");
+	Check(lighting.GetStaticNodeBuffer()!=VK_NULL_HANDLE, "static geometry node buffer exists");
+	Check(lighting.GetStaticTriangleBuffer()!=VK_NULL_HANDLE, "static geometry triangle buffer exists");
+	if(device.GetRayQuerySupported())
+		Check(lighting.GetAccelHandle()!=VK_NULL_HANDLE, "static geometry acceleration structure exists");
+
+	lighting.SetStaticGeometry(vGeometry, 1);
+	Check(lighting.GetStaticTriangleCount()==1, "static geometry can be replaced");
+	lighting.SetStaticGeometry(NULL, 0);
+	Check(lighting.GetStaticTriangleCount()==0, "static geometry can be cleared");
+
 	lighting.Destroy();
 	int lValidationErrors = device.GetValidationErrorCount();
 	device.Destroy();

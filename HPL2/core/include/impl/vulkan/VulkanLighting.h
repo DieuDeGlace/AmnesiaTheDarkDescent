@@ -24,6 +24,8 @@
 
 #include "graphics/Lighting.h"
 #include "impl/vulkan/VulkanDevice.h"
+#include "impl/vulkan/VulkanBvh.h"
+#include "impl/vulkan/VulkanRayTracing.h"
 
 namespace hpl {
 
@@ -51,6 +53,7 @@ namespace hpl {
 		bool IsAvailable() override;
 		void BeginFrame() override;
 		void AddLight(const cLightingLight &aLight) override;
+		void SetStaticGeometry(const cLightingTriangle *apTriangles, int alTriangleCount) override;
 		void SetGBuffer(	const cLightingFrame &aFrame,
 							const iTexture *apGBufferTextures[4],
 							iFrameBuffer *apGBufferFrameBuffer,
@@ -72,6 +75,12 @@ namespace hpl {
 		const void* GetFrameData(){ return (mbInitialized && mvpFrameData[mlFrameIndex]) ? mvpFrameData[mlFrameIndex] : NULL; }
 		const iTexture* GetGBufferTexture(int alIdx){ return (alIdx>=0 && alIdx<4) ? mpGBufferTextures[alIdx] : NULL; }
 
+		int GetStaticTriangleCount(){ return mStaticBvh.GetTriangleCount(); }
+		const cVulkanBvh& GetStaticBvh(){ return mStaticBvh; }
+		VkBuffer GetStaticNodeBuffer(){ return mVNodeBuffer; }
+		VkBuffer GetStaticTriangleBuffer(){ return mVTriangleBuffer; }
+		VkAccelerationStructureKHR GetAccelHandle(){ return mAccelStructure.GetHandle(); }
+
 	private:
 		cVulkanDevice *mpDevice;
 
@@ -82,6 +91,13 @@ namespace hpl {
 		VkBuffer mvFrameBuffer[kVulkanMaxFramesInFlight];
 		void *mvpFrameAlloc[kVulkanMaxFramesInFlight];
 		unsigned char *mvpFrameData[kVulkanMaxFramesInFlight];
+
+		cVulkanBvh mStaticBvh;
+		VkBuffer mVNodeBuffer;
+		void *mpVNodeAlloc;
+		VkBuffer mVTriangleBuffer;
+		void *mpVTriangleAlloc;
+		cVulkanAccelStructure mAccelStructure;
 
 		int mlFrameIndex;
 		int mlLightCount;
