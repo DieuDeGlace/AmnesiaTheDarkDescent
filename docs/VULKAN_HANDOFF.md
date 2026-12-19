@@ -80,9 +80,9 @@ Build fixes made during this milestone:
   and hardware ray query agree on a floor + point light scene, lit probes above the floor, dark
   below), dynamic geometry, the hardware-filtered probe textures, the half-res gather and bilateral
   upsample.
-- `VulkanPointShadowTest`: PASS, 0 validation errors. Covers the ray traced point light direct
-  shadow pass: contribution added when visible, blocked with a dynamic occluder in the TLAS,
-  restored when removed.
+- `VulkanPointShadowTest`: PASS, 0 validation errors. Covers both the hardware ray query direct
+  point shadow pass and the software BVH mask + shade fallback: contribution added when visible,
+  blocked with a dynamic occluder (TLAS / dynamic BVH buffers), restored when removed.
 - `VulkanShaderTranslatorTest`: 114/127 compile (it still exits with 0, read the count). The 13 are preprocessor
   variants of game shaders that reference undeclared local variables. The test enables defines one at a
   time, so a variant that lacks a required base define (for example `deferred_light_frag.glsl`
@@ -136,10 +136,17 @@ the gather runs at reduced resolution (1/4 low, 1/2 medium, 1/1 high) using four
 texture fetches, then a depth-aware joint bilateral upsample adds the indirect result to the
 accumulation buffer. Shadows: the original raster shadow maps stay for spot lights; the nearest
 point lights within 18 m with the default falloff and no gobo (candles/torches) are taken over from
-the raster deferred pass (max 8 per main view) and rendered with hardware ray traced shadows into
-the accumulation buffer; `PlayerDarknessAmbient` is excluded, and without hardware ray query those
-lights keep the original unshadowed rendering. Gameplay lighting and the sanity system must stay
-untouched (see the lighting plan).
+the raster deferred pass (max 8 per main view) and rendered with ray traced shadows into the
+accumulation buffer; `PlayerDarknessAmbient` is excluded. With hardware ray query the shadow ray is
+traced in a compute pass; otherwise (or with `HPL_POINT_SHADOWS=sw`) a reduced-resolution software
+BVH shadow mask is traced and bilinearly filtered during full-res shading. Gameplay lighting and
+the sanity system must stay untouched (see the lighting plan).
+
+Fixed: the default game config uses 3 G-buffer targets (`NumOfGBufferTextures=3`), where specular is
+packed in normal/depth alpha and the 4th G-buffer texture is never created. `GetBufferTexture` now
+returns NULL past the created count (and `mpGBufferTexture` is zero-initialized), and the point
+shadow shaders pick specular from GB3 or the packed alpha path via a push constant flag. This
+fixes the startup crash (`mpGBufferTextures[3]` was uninitialized memory).
 
 ## Known gaps and risks
 

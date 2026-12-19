@@ -154,6 +154,18 @@ namespace hpl {
 		int mlScale;
 	};
 
+	//Push constants of the point light direct shadow passes (hardware and software).
+	class cLightingPointShadowPush
+	{
+	public:
+		int mlDynTriCount;			//dynamic geometry triangle count (0 = no dynamic geometry)
+		int mlMaskScale;			//software mask resolution divisor
+		int mlWidth;				//full width
+		int mlHeight;				//full height
+		int mlUseExtra;				//1 = specular in GB3, 0 = specular packed in normal/depth alpha
+		int mlPadding[3];
+	};
+
 	//-----------------------------------------------------------------------
 
 	//////////////////////////////////////////////////////////////////////////
@@ -183,6 +195,12 @@ namespace hpl {
 		  mbDynamicWarned(false),
 		  mpFalloffTexture(NULL),
 		  mbDirectShadowEnabled(false),
+		  mbDirectShadowHardware(false),
+		  mbDirectShadowSoftware(false),
+		  mlShadowMaskScale(2),
+		  mlShadowMaskWidth(0),
+		  mlShadowMaskHeight(0),
+		  mbHasExtraGBuffer(false),
 		  mpGfx(NULL),
 		  mbComputeReady(false),
 		  mbHardwareProbeReady(false),
@@ -208,6 +226,9 @@ namespace hpl {
 		mpVTriangleAlloc = NULL;
 		mVProbeBuffer = VK_NULL_HANDLE;
 		mpProbeAlloc = NULL;
+		mShadowMaskImage = VK_NULL_HANDLE;
+		mpShadowMaskAlloc = NULL;
+		mShadowMaskView = VK_NULL_HANDLE;
 		for(int i=0; i<4; ++i)
 		{
 			mvProbeImage[i] = VK_NULL_HANDLE;
@@ -326,6 +347,27 @@ namespace hpl {
 		mbHasPrevBaseCell = false;
 		mbForceFullProbeUpdate = true;
 
+		//Software point shadow mask resolution: quarter res on low, half res otherwise.
+		//Can be overridden with HPL_POINT_SHADOW_SCALE=1..8 (1 = full resolution rays).
+		mlShadowMaskScale = (lQuality==0) ? 4 : 2;
+		const char *pShadowScale = getenv("HPL_POINT_SHADOW_SCALE");
+		if(pShadowScale)
+		{
+			int lScaleOverride = atoi(pShadowScale);
+			if(lScaleOverride >= 1 && lScaleOverride <= 8) mlShadowMaskScale = lScaleOverride;
+		}
+
+		//Point light shadow mode via HPL_POINT_SHADOWS=auto|hw|sw|off (default auto:
+		//hardware ray query when available, software BVH traversal otherwise).
+		int lPointShadowMode = 0;	//0 auto, 1 hardware, 2 software, 3 off
+		const char *pPointShadows = getenv("HPL_POINT_SHADOWS");
+		if(pPointShadows)
+		{
+			if(strcmp(pPointShadows,"off")==0 || strcmp(pPointShadows,"0")==0) lPointShadowMode = 3;
+			else if(strcmp(pPointShadows,"sw")==0 || strcmp(pPointShadows,"software")==0) lPointShadowMode = 2;
+			else if(strcmp(pPointShadows,"hw")==0 || strcmp(pPointShadows,"hardware")==0) lPointShadowMode = 1;
+		}
+
 		////////////////////////////////
 		// Probe field as four RGBA16F 3D textures + linear sampler (hardware trilinear probe filtering)
 		for(int i=0; i<4; ++i)
@@ -415,9 +457,9 @@ namespace hpl {
 		}
 
 		///////////////
-		// Ray traced point light direct shadows (hardware ray query only). Bindings: frame, lights,
-		// diffuse, normal, depth, specular, accumulation, acceleration structure, falloff LUT.
-		if(mpDevice->GetRayQuerySupported())
+		// Point light direct shadows. Hardware ray query path when supported (unless forced to
+		// software); software BVH mask + shade fallback for GPUs without ray query (or forced).
+		if(lPointShadowMode!=3 && lPointShadowMode!=2 && mpDevice->GetRayQuerySupported())
 		{
 			cVulkanComputeBinding directBindings[9] = {
 				cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
@@ -430,11 +472,49 @@ namespace hpl {
 				cVulkanComputeBinding(7, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
 				cVulkanComputeBinding(8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
 			};
-			if(mDirectShadows.Create(mpDevice, pCompiler, gpLightingDirectPointShadows, "LightingDirectPointShadows", directBindings, 9, 0))
-				mbDirectShadowEnabled = true;
+			if(mDirectShadows.Create(mpDevice, pCompiler, gpLightingDirectPointShadows, "LightingDirectPointShadows", directBindings, 9, sizeof(cLightingPointShadowPush)))
+				mbDirectShadowHardware = true;
 			else
-				Warning("Could not create the ray traced point light shadow pipeline\n");
+				Warning("Could not create the hardware point light shadow pipeline\n");
 		}
+		if(lPointShadowMode!=3 && lPointShadowMode!=1)
+		{
+			cVulkanComputeBinding maskBindings[9] = {
+				cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),	//frame
+				cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),	//lights
+				cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),	//static nodes
+				cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),	//static triangles
+				cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),	//dynamic nodes
+				cVulkanComputeBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),	//dynamic triangles
+				cVulkanComputeBinding(6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),		//normal
+				cVulkanComputeBinding(7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),		//depth
+				cVulkanComputeBinding(8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)		//shadow mask
+			};
+			cVulkanComputeBinding swDirectBindings[9] = {
+				cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),	//frame
+				cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),	//lights
+				cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),		//diffuse
+				cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),		//normal
+				cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),		//depth
+				cVulkanComputeBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),		//specular or dummy
+				cVulkanComputeBinding(6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),		//accumulation
+				cVulkanComputeBinding(7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER), //falloff LUT
+				cVulkanComputeBinding(8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)		//shadow mask
+			};
+			bool bMaskOk = mPointShadowMaskSw.Create(mpDevice, pCompiler, gpLightingPointShadowMaskSoftware, "LightingPointShadowMaskSoftware", maskBindings, 9, sizeof(cLightingPointShadowPush));
+			bool bDirectOk = mDirectShadowsSw.Create(mpDevice, pCompiler, gpLightingDirectPointShadowsSoftware, "LightingDirectPointShadowsSoftware", swDirectBindings, 9, sizeof(cLightingPointShadowPush));
+			if(bMaskOk && bDirectOk)
+			{
+				mbDirectShadowSoftware = true;
+			}
+			else
+			{
+				mPointShadowMaskSw.Destroy();
+				mDirectShadowsSw.Destroy();
+				Warning("Could not create the software point light shadow pipelines\n");
+			}
+		}
+		mbDirectShadowEnabled = mbDirectShadowHardware || mbDirectShadowSoftware;
 
 		///////////////
 		// Probe update (hardware ray query), optional. The acceleration structure comes with the static geometry.
@@ -460,10 +540,13 @@ namespace hpl {
 		}
 
 		mbComputeReady = true;
+		const char *pPointShadowLog = "";
+		if(mbDirectShadowHardware) pPointShadowLog = ", point light ray shadows (hardware)";
+		else if(mbDirectShadowSoftware) pPointShadowLog = ", point light ray shadows (software)";
+		else if(lPointShadowMode==3) pPointShadowLog = ", point light ray shadows off";
 		Log(" Lighting GI compute ready: software probe + gather%s (grid %dx%dx%d, %d rays, update 1/%d, gather 1/%d)%s\n",
 			mbHardwareProbeReady ? ", hardware ray query probe" : "",
-			mlProbeDimX, mlProbeDimY, mlProbeDimZ, mlProbeRays, mlProbeUpdateStride, mlGatherScale,
-			mbDirectShadowEnabled ? ", point light ray shadows" : "");
+			mlProbeDimX, mlProbeDimY, mlProbeDimZ, mlProbeRays, mlProbeUpdateStride, mlGatherScale, pPointShadowLog);
 		return true;
 	}
 
@@ -476,10 +559,15 @@ namespace hpl {
 		mGather.Destroy();
 		mUpsample.Destroy();
 		mDirectShadows.Destroy();
+		mPointShadowMaskSw.Destroy();
+		mDirectShadowsSw.Destroy();
 		mbComputeReady = false;
 		mbHardwareProbeReady = false;
 		mbDirectShadowEnabled = false;
+		mbDirectShadowHardware = false;
+		mbDirectShadowSoftware = false;
 		mpFalloffTexture = NULL;
+		mbHasExtraGBuffer = false;
 		mpGfx = NULL;
 		mAccelStructure.Destroy();
 		if(mpDevice)
@@ -491,6 +579,9 @@ namespace hpl {
 			DestroyLightingImage(mpDevice, mGiImage, mpGiImageAlloc, mGiImageView);
 			mlGiWidth = 0;
 			mlGiHeight = 0;
+			DestroyLightingImage(mpDevice, mShadowMaskImage, mpShadowMaskAlloc, mShadowMaskView);
+			mlShadowMaskWidth = 0;
+			mlShadowMaskHeight = 0;
 
 			if(mVNodeBuffer) mpDevice->DestroyBuffer(mVNodeBuffer, mpVNodeAlloc);
 			if(mVTriangleBuffer) mpDevice->DestroyBuffer(mVTriangleBuffer, mpVTriangleAlloc);
@@ -777,6 +868,33 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	bool cVulkanLighting::EnsureShadowMaskTargets(int alWidth, int alHeight)
+	{
+		if(mpDevice==NULL) return false;
+		int lScale = mlShadowMaskScale < 1 ? 1 : mlShadowMaskScale;
+		int lMaskWidth = (alWidth + lScale - 1) / lScale;
+		int lMaskHeight = (alHeight + lScale - 1) / lScale;
+		if(lMaskWidth < 1) lMaskWidth = 1;
+		if(lMaskHeight < 1) lMaskHeight = 1;
+
+		if(mShadowMaskImage && mlShadowMaskWidth==lMaskWidth && mlShadowMaskHeight==lMaskHeight) return true;
+
+		DestroyLightingImage(mpDevice, mShadowMaskImage, mpShadowMaskAlloc, mShadowMaskView);
+		mlShadowMaskWidth = 0;
+		mlShadowMaskHeight = 0;
+
+		if(CreateLightingImage(mpDevice, &mShadowMaskImage, &mpShadowMaskAlloc, &mShadowMaskView, lMaskWidth, lMaskHeight, 1, VK_FORMAT_R8_UINT)==false)
+		{
+			Error("Could not create the lighting point shadow mask target\n");
+			return false;
+		}
+		mlShadowMaskWidth = lMaskWidth;
+		mlShadowMaskHeight = lMaskHeight;
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
 	bool cVulkanLighting::IsAvailable()
 	{
 		return mbInitialized;
@@ -786,7 +904,9 @@ namespace hpl {
 
 	bool cVulkanLighting::SupportsRayTracedPointLights()
 	{
-		return mbComputeReady && mbDirectShadowEnabled && mbInitialized && mAccelStructure.IsValid();
+		if(mbInitialized==false || mbComputeReady==false || mbDirectShadowEnabled==false) return false;
+		if(mbDirectShadowSoftware) return true;
+		return mbDirectShadowHardware && mAccelStructure.IsValid();
 	}
 
 	//-----------------------------------------------------------------------
@@ -844,6 +964,7 @@ namespace hpl {
 		memcpy(pFrame->mvCameraPos, aFrame.mvCameraPos, sizeof(pFrame->mvCameraPos));
 
 		for(int i=0; i<4; ++i) mpGBufferTextures[i] = apGBufferTextures ? apGBufferTextures[i] : NULL;
+		mbHasExtraGBuffer = (apGBufferTextures!=NULL) && (apGBufferTextures[3]!=NULL);
 		mpGBufferFrameBuffer = apGBufferFrameBuffer;
 		mpAccumBuffer = apAccumBuffer;
 		mbHasGBuffer = true;
@@ -1128,12 +1249,28 @@ namespace hpl {
 		cVulkanDevice::AddFullBarrier(cmd);
 
 		////////////////////////////
-		// Ray traced point light direct shadows for the handled point lights (hardware ray query)
-		if(mbDirectShadowEnabled && mAccelStructure.IsValid() && mpFalloffTexture!=NULL && mpGBufferTextures[3]!=NULL)
+		// Point light direct shadows for the handled point lights. Hardware ray query when available,
+		// software BVH mask + shade fallback otherwise.
+		if(mbDirectShadowEnabled && mpFalloffTexture!=NULL)
 		{
-			cVulkanTexture *pSpec = const_cast<cVulkanTexture*>(static_cast<const cVulkanTexture*>(mpGBufferTextures[3]));
-			cVulkanTexture *pFalloff = const_cast<cVulkanTexture*>(static_cast<const cVulkanTexture*>(mpFalloffTexture));
-			VkImageView specView = (pSpec && pSpec->GetVulkanFormat()==VK_FORMAT_R8G8B8A8_UNORM) ? pSpec->GetAttachmentView(0,0) : VK_NULL_HANDLE;
+			//4 target G-buffer: specular in GB3.xy; 3 target layout (the default): specular is packed
+			//in normal alpha (intensity) and depth alpha (power).
+			bool bUseExtra = false;
+			VkImageView specView = VK_NULL_HANDLE;
+			if(mbHasExtraGBuffer && mpGBufferTextures[3]!=NULL)
+			{
+				cVulkanTexture *pSpec = const_cast<cVulkanTexture*>(static_cast<const cVulkanTexture*>(mpGBufferTextures[3]));
+				if(pSpec && pSpec->GetVulkanFormat()==VK_FORMAT_R8G8B8A8_UNORM)
+				{
+					specView = pSpec->GetAttachmentView(0,0);
+					if(specView!=VK_NULL_HANDLE) bUseExtra = true;
+				}
+			}
+			//The shader only reads the specular binding when bUseExtra is set; bind the diffuse view
+			//as a valid placeholder in the 3 render target layout.
+			if(bUseExtra==false) specView = diffuseView;
+
+			cVulkanTexture *pFalloff = mpFalloffTexture ? const_cast<cVulkanTexture*>(static_cast<const cVulkanTexture*>(mpFalloffTexture)) : NULL;
 			cVulkanImage *pFalloffImage = pFalloff ? pFalloff->GetCurrentImage() : NULL;
 			VkImageView falloffView = pFalloffImage ? pFalloffImage->mView : VK_NULL_HANDLE;
 			VkSampler falloffSampler = VK_NULL_HANDLE;
@@ -1144,50 +1281,142 @@ namespace hpl {
 				falloffSampler = mpGfx->GetSampler(key);
 			}
 
-			VkAccelerationStructureKHR tlasDirect = mAccelStructure.GetHandle();
-			if(specView!=VK_NULL_HANDLE && falloffView!=VK_NULL_HANDLE && falloffSampler!=VK_NULL_HANDLE && tlasDirect!=VK_NULL_HANDLE)
+			cLightingPointShadowPush shadowPush;
+			memset(&shadowPush, 0, sizeof(shadowPush));
+			shadowPush.mlDynTriCount = mlDynamicTriangleCount > 0 ? mlDynamicTriangleCount : 0;
+			shadowPush.mlMaskScale = mlShadowMaskScale < 1 ? 1 : mlShadowMaskScale;
+			shadowPush.mlWidth = lWidth;
+			shadowPush.mlHeight = lHeight;
+			shadowPush.mlUseExtra = bUseExtra ? 1 : 0;
+
+			if(falloffView!=VK_NULL_HANDLE && falloffSampler!=VK_NULL_HANDLE)
 			{
-				VkDescriptorImageInfo directImages[5] = {};
-				directImages[0].imageView = diffuseView;
-				directImages[1].imageView = normalView;
-				directImages[2].imageView = depthView;
-				directImages[3].imageView = specView;
-				directImages[4].imageView = accumView;
-				for(int i=0; i<5; ++i) directImages[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+				unsigned int lFullGroupsX = (unsigned int)((lWidth + 7) / 8);
+				unsigned int lFullGroupsY = (unsigned int)((lHeight + 7) / 8);
 
-				VkDescriptorImageInfo falloffInfo = {};
-				falloffInfo.sampler = falloffSampler;
-				falloffInfo.imageView = falloffView;
-				falloffInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-
-				VkWriteDescriptorSetAccelerationStructureKHR directAs = {};
-				directAs.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
-				directAs.accelerationStructureCount = 1;
-				directAs.pAccelerationStructures = &tlasDirect;
-
-				VkDescriptorBufferInfo directBufs[2] = { frameInfo, lightInfo };
-				VkWriteDescriptorSet directWrites[9] = {};
-				for(int i=0; i<9; ++i)
+				bool bHardwareDirect = mbDirectShadowHardware && mbHardwareDynamicOk && mAccelStructure.IsValid();
+				VkAccelerationStructureKHR tlasDirect = bHardwareDirect ? mAccelStructure.GetHandle() : VK_NULL_HANDLE;
+				if(tlasDirect!=VK_NULL_HANDLE)
 				{
-					directWrites[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-					directWrites[i].dstBinding = (unsigned int)i;
-					directWrites[i].descriptorCount = 1;
-				}
-				directWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-				directWrites[0].pBufferInfo = &directBufs[0];
-				directWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-				directWrites[1].pBufferInfo = &directBufs[1];
-				for(int i=0; i<5; ++i)
-				{
-					directWrites[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-					directWrites[2 + i].pImageInfo = &directImages[i];
-				}
-				directWrites[7].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-				directWrites[7].pNext = &directAs;
-				directWrites[8].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-				directWrites[8].pImageInfo = &falloffInfo;
+					//Bindings: frame, lights, diffuse, normal, depth, specular, accumulation, AS, falloff LUT
+					VkDescriptorImageInfo directImages[5] = {};
+					directImages[0].imageView = diffuseView;
+					directImages[1].imageView = normalView;
+					directImages[2].imageView = depthView;
+					directImages[3].imageView = specView;
+					directImages[4].imageView = accumView;
+					for(int i=0; i<5; ++i) directImages[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
-				mDirectShadows.Dispatch(cmd, directWrites, 9, NULL, 0, lUpGroupsX, lUpGroupsY, 1);
+					VkDescriptorImageInfo falloffInfo = {};
+					falloffInfo.sampler = falloffSampler;
+					falloffInfo.imageView = falloffView;
+					falloffInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+					VkWriteDescriptorSetAccelerationStructureKHR directAs = {};
+					directAs.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+					directAs.accelerationStructureCount = 1;
+					directAs.pAccelerationStructures = &tlasDirect;
+
+					VkDescriptorBufferInfo directBufs[2] = { frameInfo, lightInfo };
+					VkWriteDescriptorSet directWrites[9] = {};
+					for(int i=0; i<9; ++i)
+					{
+						directWrites[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+						directWrites[i].dstBinding = (unsigned int)i;
+						directWrites[i].descriptorCount = 1;
+					}
+					directWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+					directWrites[0].pBufferInfo = &directBufs[0];
+					directWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+					directWrites[1].pBufferInfo = &directBufs[1];
+					for(int i=0; i<5; ++i)
+					{
+						directWrites[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+						directWrites[2 + i].pImageInfo = &directImages[i];
+					}
+					directWrites[7].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+					directWrites[7].pNext = &directAs;
+					directWrites[8].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+					directWrites[8].pImageInfo = &falloffInfo;
+
+					mDirectShadows.Dispatch(cmd, directWrites, 9, &shadowPush, sizeof(shadowPush), lFullGroupsX, lFullGroupsY, 1);
+				}
+				else if(mbDirectShadowSoftware && EnsureShadowMaskTargets(lWidth, lHeight))
+				{
+					//Pass 1: reduced resolution 8 bit shadow mask (one bit per handled point light)
+					//Bindings: frame, lights, static nodes/tris, dynamic nodes/tris, normal, depth, mask
+					VkDescriptorBufferInfo maskBufs[6] = { frameInfo, lightInfo, nodeInfo, triInfo, nodeInfoDyn, triInfoDyn };
+					VkDescriptorImageInfo maskImages[3] = {};
+					maskImages[0].imageView = normalView;
+					maskImages[1].imageView = depthView;
+					maskImages[2].imageView = mShadowMaskView;
+					for(int i=0; i<3; ++i) maskImages[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+					VkWriteDescriptorSet maskWrites[9] = {};
+					for(int i=0; i<9; ++i)
+					{
+						maskWrites[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+						maskWrites[i].dstBinding = (unsigned int)i;
+						maskWrites[i].descriptorCount = 1;
+					}
+					for(int i=0; i<6; ++i)
+					{
+						maskWrites[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+						maskWrites[i].pBufferInfo = &maskBufs[i];
+					}
+					for(int i=0; i<3; ++i)
+					{
+						maskWrites[6 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+						maskWrites[6 + i].pImageInfo = &maskImages[i];
+					}
+					unsigned int lMaskGroupsX = (unsigned int)((mlShadowMaskWidth + 7) / 8);
+					unsigned int lMaskGroupsY = (unsigned int)((mlShadowMaskHeight + 7) / 8);
+					mPointShadowMaskSw.Dispatch(cmd, maskWrites, 9, &shadowPush, sizeof(shadowPush), lMaskGroupsX, lMaskGroupsY, 1);
+					cVulkanDevice::AddFullBarrier(cmd);
+
+					//Pass 2: full resolution shading with bilinearly filtered visibility mask
+					//Bindings: frame, lights, diffuse, normal, depth, specular, accumulation, falloff LUT, mask
+					VkDescriptorImageInfo directImages[5] = {};
+					directImages[0].imageView = diffuseView;
+					directImages[1].imageView = normalView;
+					directImages[2].imageView = depthView;
+					directImages[3].imageView = specView;
+					directImages[4].imageView = accumView;
+					for(int i=0; i<5; ++i) directImages[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+					VkDescriptorImageInfo falloffInfo = {};
+					falloffInfo.sampler = falloffSampler;
+					falloffInfo.imageView = falloffView;
+					falloffInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+					VkDescriptorImageInfo maskInfo = {};
+					maskInfo.imageView = mShadowMaskView;
+					maskInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+					VkDescriptorBufferInfo directBufs[2] = { frameInfo, lightInfo };
+					VkWriteDescriptorSet swDirectWrites[9] = {};
+					for(int i=0; i<9; ++i)
+					{
+						swDirectWrites[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+						swDirectWrites[i].dstBinding = (unsigned int)i;
+						swDirectWrites[i].descriptorCount = 1;
+					}
+					swDirectWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+					swDirectWrites[0].pBufferInfo = &directBufs[0];
+					swDirectWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+					swDirectWrites[1].pBufferInfo = &directBufs[1];
+					for(int i=0; i<5; ++i)
+					{
+						swDirectWrites[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+						swDirectWrites[2 + i].pImageInfo = &directImages[i];
+					}
+					swDirectWrites[7].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+					swDirectWrites[7].pImageInfo = &falloffInfo;
+					swDirectWrites[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+					swDirectWrites[8].pImageInfo = &maskInfo;
+
+					mDirectShadowsSw.Dispatch(cmd, swDirectWrites, 9, &shadowPush, sizeof(shadowPush), lFullGroupsX, lFullGroupsY, 1);
+				}
 			}
 		}
 

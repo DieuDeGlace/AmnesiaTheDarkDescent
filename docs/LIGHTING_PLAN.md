@@ -81,22 +81,32 @@ The Vulkan lighting layer takes over a small, bounded set of point lights on the
   The nearest 8 candidates are selected. The selected lights are removed from the raster deferred
   light list for the main view and are rendered by a compute pass instead; reflections keep the
   original unshadowed raster path.
-- **Direct shadow compute (`LightingDirectPointShadows`)**: reconstructs world position/normal from
-  the G-buffer, evaluates the same diffuse + Blinn-Phong specular terms as `deferred_light_frag`
-  using the default falloff LUT, and traces one shadow ray per covered pixel per handled light
-  through the static+dynamic TLAS (hardware ray query). Shadowed hits are discarded.
-- **Fallback**: without hardware ray query (Kepler/GCN/Skylake) nothing is taken over; those lights
-  keep their original unshadowed raster rendering.
-- **Overhead**: bounded by 8 lights per frame, only for pixels inside a handled light's radius, one
-  ray per covered pixel, no extra shadow maps or render passes. Dynamic occluders participate via
-  the existing two-instance TLAS.
+- **Direct shadow compute (`LightingDirectPointShadows`, hardware)**: reconstructs world
+  position/normal from the G-buffer, evaluates the same diffuse + Blinn-Phong specular terms as
+  `deferred_light_frag` using the default falloff LUT, and traces one shadow ray per covered pixel
+  per handled light through the static+dynamic TLAS (hardware ray query). Shadowed hits are
+  discarded. Specular reads GB3.xy when the game is configured for 4 G-buffer targets and the
+  packed normal-alpha / depth-alpha layout when it uses the standard 3 targets
+  (`NumOfGBufferTextures=3`, the default).
+- **Software fallback** (GPUs without `VK_KHR_ray_query`: Kepler/GCN/Skylake, or when forced):
+  `LightingPointShadowMaskSoftware` traces any-hit shadow rays against the static + dynamic BVH
+  buffers at reduced resolution (half res at medium/high, quarter res at low) and writes an
+  8-bit mask (one bit per handled light). `LightingDirectPointShadowsSoftware` then shades at full
+  resolution using the same diffuse/specular math with a 4-tap bilinear-filtered visibility mask.
+  Cost is roughly 1/4 (or 1/16 on low) of the per-pixel ray work, with slightly soft shadow edges.
+- **Mode override**: `HPL_POINT_SHADOWS=auto|hw|sw|off` (default `auto`: hardware ray query when
+  available, otherwise software); `HPL_POINT_SHADOW_SCALE=1..8` overrides the software mask
+  divisor. If the dynamic TLAS is unavailable (update failure), the hardware path falls back to the
+  software path.
+- **Overhead**: bounded by 8 lights per frame, only for pixels inside a handled light's radius, no
+  extra shadow maps or geometry passes. Dynamic occluders participate via the existing
+  two-instance TLAS (hardware) or dynamic BVH buffers (software).
 
 Sanity/gameplay is unaffected: light objects, their `CastShadows` flags, radii and colors are never
 modified; the handling is renderer-only.
 
-Possible follow-ups: tile/cluster lists for >8 lights, software-traced point shadows at reduced
-resolution, cached cube/dual-paraboloid shadow maps for non-RT GPUs, and flicker/importance
-weighting in the selection.
+Possible follow-ups: tile/cluster lists for >8 lights, temporal accumulation of the software mask,
+and flicker/importance weighting in the selection.
 
 ## Milestones
 

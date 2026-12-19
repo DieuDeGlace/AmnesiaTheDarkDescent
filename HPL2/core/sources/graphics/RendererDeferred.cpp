@@ -201,6 +201,10 @@ namespace hpl {
 
 		mpLightingWorld = NULL;
 		mlLightingDynamicCounter = 0;
+		for(int type=0; type<2; ++type)
+		{
+			for(int i=0; i<4; ++i) mpGBufferTexture[type][i] = NULL;
+		}
 	}
 
 	//-----------------------------------------------------------------------
@@ -3701,6 +3705,7 @@ namespace hpl {
 
 	iTexture* cRendererDeferred::GetBufferTexture(int alIdx)
 	{
+		if(alIdx < 0 || alIdx >= mlNumOfGBufferTextures) return NULL;
 		int lType = mpCurrentSettings->mbIsReflection ? 1 : 0;
 		return mpGBufferTexture[lType][alIdx];
 	}

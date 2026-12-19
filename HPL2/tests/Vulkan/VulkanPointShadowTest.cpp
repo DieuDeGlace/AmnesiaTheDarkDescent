@@ -63,6 +63,17 @@ public:
 	float mvCameraPos[4];
 };
 
+class cTestPush
+{
+public:
+	int mlDynTriCount;
+	int mlMaskScale;
+	int mlWidth;
+	int mlHeight;
+	int mlUseExtra;
+	int mlPadding[3];
+};
+
 class cTestImage
 {
 public:
@@ -109,6 +120,46 @@ static void DestroyTestImage(cVulkanDevice &device, cTestImage &img)
 	if(img.mImage) vmaDestroyImage(device.GetAllocator(), img.mImage, img.mAlloc);
 	img.mView = VK_NULL_HANDLE;
 	img.mImage = VK_NULL_HANDLE;
+}
+
+static bool CreateMaskImage(cVulkanDevice &device, cTestImage &img, int w, int h)
+{
+	VkImageCreateInfo imageInfo = {};
+	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	imageInfo.imageType = VK_IMAGE_TYPE_2D;
+	imageInfo.format = VK_FORMAT_R8_UINT;
+	imageInfo.extent.width = (unsigned int)w;
+	imageInfo.extent.height = (unsigned int)h;
+	imageInfo.extent.depth = 1;
+	imageInfo.mipLevels = 1;
+	imageInfo.arrayLayers = 1;
+	imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	imageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
+	VmaAllocationCreateInfo allocInfo = {};
+	allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	if(vmaCreateImage(device.GetAllocator(), &imageInfo, &allocInfo, &img.mImage, &img.mAlloc, NULL)!=VK_SUCCESS) return false;
+
+	VkImageViewCreateInfo viewInfo = {};
+	viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	viewInfo.image = img.mImage;
+	viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	viewInfo.format = VK_FORMAT_R8_UINT;
+	viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	viewInfo.subresourceRange.levelCount = 1;
+	viewInfo.subresourceRange.layerCount = 1;
+	if(vkCreateImageView(device.GetDevice(), &viewInfo, NULL, &img.mView)!=VK_SUCCESS) return false;
+
+	VkCommandBuffer cmd = device.BeginSingleTimeCommands();
+	cVulkanDevice::TransitionImage(cmd, img.mImage, VK_IMAGE_ASPECT_COLOR_BIT,
+									VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+									VK_PIPELINE_STAGE_2_NONE, 0,
+									VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+									VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+	device.EndSingleTimeCommands(cmd);
+	return true;
 }
 
 static void ClearTestImage(cVulkanDevice &device, cTestImage &img, float r, float g, float b, float a)
@@ -170,10 +221,11 @@ int main(int argc, char *argv[])
 	cVulkanAccelStructure accel;
 	Check(accel.Create(&device, staticBvh.GetTriangles(), staticBvh.GetTriangleCount()), "create static acceleration structure");
 
-	//Dynamic blocker between the pixel and the light
+	//Dynamic blocker between the pixel and the light (wide enough to cover the half
+	//resolution shadow mask cells around the center pixel)
 	std::vector<cVulkanBvhTriangle> vBlocker;
-	vBlocker.push_back(MakeTri(2,5,-51, 4,5,-51, 4,5,-49));
-	vBlocker.push_back(MakeTri(2,5,-51, 4,5,-49, 2,5,-49));
+	vBlocker.push_back(MakeTri(-5,5,-51, 12,5,-51, 12,5,-49));
+	vBlocker.push_back(MakeTri(-5,5,-51, 12,5,-49, -5,5,-49));
 	cVulkanBvh blockerBvh;
 	Check(blockerBvh.Build(&vBlocker[0], (int)vBlocker.size()), "build blocker BVH");
 
@@ -247,7 +299,7 @@ int main(int argc, char *argv[])
 	VkDescriptorBufferInfo lightInfo = { lightBuffer, 0, lLightBytes };
 
 	////////////////////////////
-	// Pipeline
+	// Pipelines: hardware ray query direct shadows and the software BVH mask + shade fallback
 	cVulkanCompute direct;
 	cVulkanComputeBinding bindings[9] = {
 		cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
@@ -260,8 +312,59 @@ int main(int argc, char *argv[])
 		cVulkanComputeBinding(7, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
 		cVulkanComputeBinding(8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
 	};
-	Check(direct.Create(&device, &compiler, gpLightingDirectPointShadows, "PointShadowTestDirect", bindings, 9, 0),
-			"create direct point shadow pipeline");
+	Check(direct.Create(&device, &compiler, gpLightingDirectPointShadows, "PointShadowTestDirect", bindings, 9, sizeof(cTestPush)),
+			"create hardware direct point shadow pipeline");
+
+	cVulkanCompute maskSw;
+	cVulkanComputeBinding maskBindings[9] = {
+		cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+		cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+		cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+		cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+		cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+		cVulkanComputeBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+		cVulkanComputeBinding(6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+		cVulkanComputeBinding(7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+		cVulkanComputeBinding(8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+	};
+	Check(maskSw.Create(&device, &compiler, gpLightingPointShadowMaskSoftware, "PointShadowTestMaskSw", maskBindings, 9, sizeof(cTestPush)),
+			"create software point shadow mask pipeline");
+
+	cVulkanCompute directSw;
+	cVulkanComputeBinding swBindings[9] = {
+		cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+		cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+		cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+		cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+		cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+		cVulkanComputeBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+		cVulkanComputeBinding(6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+		cVulkanComputeBinding(7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
+		cVulkanComputeBinding(8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+	};
+	Check(directSw.Create(&device, &compiler, gpLightingDirectPointShadowsSoftware, "PointShadowTestDirectSw", swBindings, 9, sizeof(cTestPush)),
+			"create software direct point shadow pipeline");
+
+	//Static and dynamic BVH buffers for the software traversal
+	VkBuffer staticNodeBuf, staticTriBuf, dynNodeBuf, dynTriBuf;
+	void *pSNAlloc, *pSNData, *pSTAlloc, *pSTData, *pDNAlloc, *pDNData, *pDTAlloc, *pDTData;
+	Check(device.CreateMappedBuffer(staticBvh.GetNodeCount()*sizeof(cVulkanBvhNode), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, &staticNodeBuf, &pSNAlloc, &pSNData), "static node buffer");
+	Check(device.CreateMappedBuffer(staticBvh.GetTriangleCount()*sizeof(cVulkanBvhTriangle), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, &staticTriBuf, &pSTAlloc, &pSTData), "static triangle buffer");
+	Check(device.CreateMappedBuffer(blockerBvh.GetNodeCount()*sizeof(cVulkanBvhNode), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, &dynNodeBuf, &pDNAlloc, &pDNData), "dynamic node buffer");
+	Check(device.CreateMappedBuffer(blockerBvh.GetTriangleCount()*sizeof(cVulkanBvhTriangle), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, &dynTriBuf, &pDTAlloc, &pDTData), "dynamic triangle buffer");
+	memcpy(pSNData, staticBvh.GetNodes(), staticBvh.GetNodeCount()*sizeof(cVulkanBvhNode));
+	memcpy(pSTData, staticBvh.GetTriangles(), staticBvh.GetTriangleCount()*sizeof(cVulkanBvhTriangle));
+	memcpy(pDNData, blockerBvh.GetNodes(), blockerBvh.GetNodeCount()*sizeof(cVulkanBvhNode));
+	memcpy(pDTData, blockerBvh.GetTriangles(), blockerBvh.GetTriangleCount()*sizeof(cVulkanBvhTriangle));
+	VkDescriptorBufferInfo staticNodeInfo = { staticNodeBuf, 0, staticBvh.GetNodeCount()*sizeof(cVulkanBvhNode) };
+	VkDescriptorBufferInfo staticTriInfo = { staticTriBuf, 0, staticBvh.GetTriangleCount()*sizeof(cVulkanBvhTriangle) };
+	VkDescriptorBufferInfo dynNodeInfo = { dynNodeBuf, 0, blockerBvh.GetNodeCount()*sizeof(cVulkanBvhNode) };
+	VkDescriptorBufferInfo dynTriInfo = { dynTriBuf, 0, blockerBvh.GetTriangleCount()*sizeof(cVulkanBvhTriangle) };
+
+	//Shadow masks: half resolution (16x16 screen, scale 2) and full resolution (scale 1)
+	cTestImage imgMask, imgMaskFull;
+	Check(CreateMaskImage(device, imgMask, 8, 8), "create shadow mask image");
+	Check(CreateMaskImage(device, imgMaskFull, 16, 16), "create full resolution shadow mask image");
 
 	VkBuffer readbackBuffer;
 	void *pReadbackAlloc, *pReadbackData;
@@ -281,37 +384,109 @@ int main(int argc, char *argv[])
 	falloffInfo.imageView = imgFalloff.mView;
 	falloffInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
-	auto DispatchShadowPass = [&]()
-	{
-		VkAccelerationStructureKHR tlas = accel.GetHandle();
-		VkWriteDescriptorSetAccelerationStructureKHR asWrite = {};
-		asWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
-		asWrite.accelerationStructureCount = 1;
-		asWrite.pAccelerationStructures = &tlas;
-		VkDescriptorBufferInfo bufs[2] = { frameInfo, lightInfo };
-		VkWriteDescriptorSet writes[9] = {};
-		for(int i=0; i<9; ++i)
-		{
-			writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-			writes[i].dstBinding = (unsigned int)i;
-			writes[i].descriptorCount = 1;
-		}
-		writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-		writes[0].pBufferInfo = &bufs[0];
-		writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-		writes[1].pBufferInfo = &bufs[1];
-		for(int i=0; i<5; ++i)
-		{
-			writes[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-			writes[2 + i].pImageInfo = &imageInfos[i];
-		}
-		writes[7].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-		writes[7].pNext = &asWrite;
-		writes[8].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-		writes[8].pImageInfo = &falloffInfo;
+	cTestPush push;
+	memset(&push, 0, sizeof(push));
+	push.mlMaskScale = 2;
+	push.mlWidth = 16;
+	push.mlHeight = 16;
+	push.mlUseExtra = 0;	//3 render target layout: specular packed in normal/depth alpha
 
+	auto DispatchShadowPass = [&](bool abHardware, int alDynTriCount, int alMaskScale)
+	{
+		push.mlMaskScale = alMaskScale;
 		VkCommandBuffer cmd = device.BeginFrame();
-		direct.Dispatch(cmd, writes, 9, NULL, 0, 2, 2, 1);
+		if(abHardware)
+		{
+			VkAccelerationStructureKHR tlas = accel.GetHandle();
+			VkWriteDescriptorSetAccelerationStructureKHR asWrite = {};
+			asWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+			asWrite.accelerationStructureCount = 1;
+			asWrite.pAccelerationStructures = &tlas;
+			VkDescriptorBufferInfo bufs[2] = { frameInfo, lightInfo };
+			VkWriteDescriptorSet writes[9] = {};
+			for(int i=0; i<9; ++i)
+			{
+				writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+				writes[i].dstBinding = (unsigned int)i;
+				writes[i].descriptorCount = 1;
+			}
+			writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+			writes[0].pBufferInfo = &bufs[0];
+			writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+			writes[1].pBufferInfo = &bufs[1];
+			for(int i=0; i<5; ++i)
+			{
+				writes[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+				writes[2 + i].pImageInfo = &imageInfos[i];
+			}
+			writes[7].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+			writes[7].pNext = &asWrite;
+			writes[8].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			writes[8].pImageInfo = &falloffInfo;
+
+			push.mlDynTriCount = 0;
+			direct.Dispatch(cmd, writes, 9, &push, sizeof(push), 2, 2, 1);
+		}
+		else
+		{
+			//Pass 1: reduced resolution shadow mask
+			cTestImage *pMaskImg = (alMaskScale <= 1) ? &imgMaskFull : &imgMask;
+			int lMaskW = (16 + alMaskScale - 1) / alMaskScale;
+			VkDescriptorBufferInfo maskBufs[6] = { frameInfo, lightInfo, staticNodeInfo, staticTriInfo, dynNodeInfo, dynTriInfo };
+			VkDescriptorImageInfo maskImages[3] = {};
+			maskImages[0].imageView = imgNormal.mView;
+			maskImages[1].imageView = imgDepth.mView;
+			maskImages[2].imageView = pMaskImg->mView;
+			for(int i=0; i<3; ++i) maskImages[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+			VkWriteDescriptorSet maskWrites[9] = {};
+			for(int i=0; i<9; ++i)
+			{
+				maskWrites[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+				maskWrites[i].dstBinding = (unsigned int)i;
+				maskWrites[i].descriptorCount = 1;
+			}
+			for(int i=0; i<6; ++i)
+			{
+				maskWrites[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+				maskWrites[i].pBufferInfo = &maskBufs[i];
+			}
+			for(int i=0; i<3; ++i)
+			{
+				maskWrites[6 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+				maskWrites[6 + i].pImageInfo = &maskImages[i];
+			}
+			push.mlDynTriCount = alDynTriCount;
+			unsigned int lMaskGroups = (unsigned int)((lMaskW + 7) / 8);
+			maskSw.Dispatch(cmd, maskWrites, 9, &push, sizeof(push), lMaskGroups, lMaskGroups, 1);
+			cVulkanDevice::AddFullBarrier(cmd);
+
+			//Pass 2: full resolution shading with the filtered mask
+			VkDescriptorImageInfo maskInfo = {};
+			maskInfo.imageView = pMaskImg->mView;
+			maskInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+			VkDescriptorBufferInfo bufs[2] = { frameInfo, lightInfo };
+			VkWriteDescriptorSet writes[9] = {};
+			for(int i=0; i<9; ++i)
+			{
+				writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+				writes[i].dstBinding = (unsigned int)i;
+				writes[i].descriptorCount = 1;
+			}
+			writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+			writes[0].pBufferInfo = &bufs[0];
+			writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+			writes[1].pBufferInfo = &bufs[1];
+			for(int i=0; i<5; ++i)
+			{
+				writes[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+				writes[2 + i].pImageInfo = &imageInfos[i];
+			}
+			writes[7].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			writes[7].pImageInfo = &falloffInfo;
+			writes[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+			writes[8].pImageInfo = &maskInfo;
+			directSw.Dispatch(cmd, writes, 9, &push, sizeof(push), 2, 2, 1);
+		}
 		cVulkanDevice::AddFullBarrier(cmd);
 
 		VkBufferImageCopy copyRegion = {};
@@ -327,43 +502,93 @@ int main(int argc, char *argv[])
 	};
 
 	int lCenter = (8*16 + 8)*4;
+	unsigned char *pPixels = NULL;
+	float fR, fG, fB;
 
-	//1) No occluder: the point light contributes (albedo 0.5 * light (1,1,1) added to the accum)
-	DispatchShadowPass();
-	unsigned char *pPixels = (unsigned char*)pReadbackData;
-	float fR = pPixels[lCenter+0]/255.0f;
-	float fG = pPixels[lCenter+1]/255.0f;
-	float fB = pPixels[lCenter+2]/255.0f;
-	printf("Center accum unshadowed: %.3f %.3f %.3f\n", fR, fG, fB);
-	Check(fabsf(fR - 0.6f) < 0.025f && fabsf(fG - 0.7f) < 0.025f && fabsf(fB - 0.8f) < 0.025f,
-			"point light adds its direct contribution");
+	////////////////////////////
+	// Hardware ray query path
+	if(device.GetRayQuerySupported())
+	{
+		//1) No occluder: the point light contributes (albedo 0.5 * light (1,1,1) added to the accum)
+		DispatchShadowPass(true, 0, 1);
+		pPixels = (unsigned char*)pReadbackData;
+		fR = pPixels[lCenter+0]/255.0f;
+		fG = pPixels[lCenter+1]/255.0f;
+		fB = pPixels[lCenter+2]/255.0f;
+		printf("HW center accum unshadowed: %.3f %.3f %.3f\n", fR, fG, fB);
+		Check(fabsf(fR - 0.6f) < 0.025f && fabsf(fG - 0.7f) < 0.025f && fabsf(fB - 0.8f) < 0.025f,
+				"HW point light adds its direct contribution");
 
-	//2) Add a dynamic occluder between the pixel and the light
-	Check(accel.UpdateDynamic(&device, blockerBvh.GetTriangles(), blockerBvh.GetTriangleCount()), "add dynamic occluder");
+		//2) Add a dynamic occluder between the pixel and the light
+		Check(accel.UpdateDynamic(&device, blockerBvh.GetTriangles(), blockerBvh.GetTriangleCount()), "add dynamic occluder");
+		ClearTestImage(device, imgAccum, 0.1f, 0.2f, 0.3f, 1.0f);
+		DispatchShadowPass(true, 0, 1);
+		pPixels = (unsigned char*)pReadbackData;
+		printf("HW center accum shadowed: %.3f %.3f %.3f\n", pPixels[lCenter+0]/255.0f, pPixels[lCenter+1]/255.0f, pPixels[lCenter+2]/255.0f);
+		Check(abs((int)pPixels[lCenter+0] - 26) <= 1 && abs((int)pPixels[lCenter+1] - 51) <= 1 && abs((int)pPixels[lCenter+2] - 77) <= 1,
+				"HW ray traced point light shadow blocks the contribution");
+
+		//3) Remove the occluder: the contribution returns
+		Check(accel.UpdateDynamic(&device, NULL, 0), "remove dynamic occluder");
+		ClearTestImage(device, imgAccum, 0.1f, 0.2f, 0.3f, 1.0f);
+		DispatchShadowPass(true, 0, 1);
+		pPixels = (unsigned char*)pReadbackData;
+		fR = pPixels[lCenter+0]/255.0f;
+		fG = pPixels[lCenter+1]/255.0f;
+		fB = pPixels[lCenter+2]/255.0f;
+		Check(fabsf(fR - 0.6f) < 0.025f && fabsf(fG - 0.7f) < 0.025f && fabsf(fB - 0.8f) < 0.025f,
+				"HW point light returns after removing the occluder");
+	}
+	else
+	{
+		printf("Ray query not supported, hardware point shadow path skipped\n");
+	}
+
+	////////////////////////////
+	// Software BVH mask + shade fallback path
+	//Unshadowed at half resolution
 	ClearTestImage(device, imgAccum, 0.1f, 0.2f, 0.3f, 1.0f);
-	DispatchShadowPass();
+	DispatchShadowPass(false, 0, 2);
 	pPixels = (unsigned char*)pReadbackData;
-	printf("Center accum shadowed: %.3f %.3f %.3f\n", pPixels[lCenter+0]/255.0f, pPixels[lCenter+1]/255.0f, pPixels[lCenter+2]/255.0f);
-	Check(abs((int)pPixels[lCenter+0] - 26) <= 1 && abs((int)pPixels[lCenter+1] - 51) <= 1 && abs((int)pPixels[lCenter+2] - 77) <= 1,
-			"ray traced point light shadow blocks the contribution");
+	fR = pPixels[lCenter+0]/255.0f;
+	fG = pPixels[lCenter+1]/255.0f;
+	fB = pPixels[lCenter+2]/255.0f;
+	printf("SW center accum unshadowed: %.3f %.3f %.3f\n", fR, fG, fB);
+	Check(fabsf(fR - 0.6f) < 0.025f && fabsf(fG - 0.7f) < 0.025f && fabsf(fB - 0.8f) < 0.025f,
+			"SW point light adds its direct contribution");
 
-	//3) Remove the occluder: the contribution returns
-	Check(accel.UpdateDynamic(&device, NULL, 0), "remove dynamic occluder");
+	//Full resolution mask with the dynamic occluder: the center pixel is blocked exactly
 	ClearTestImage(device, imgAccum, 0.1f, 0.2f, 0.3f, 1.0f);
-	DispatchShadowPass();
+	DispatchShadowPass(false, blockerBvh.GetTriangleCount(), 1);
+	pPixels = (unsigned char*)pReadbackData;
+	printf("SW center accum shadowed: %.3f %.3f %.3f\n", pPixels[lCenter+0]/255.0f, pPixels[lCenter+1]/255.0f, pPixels[lCenter+2]/255.0f);
+	Check(abs((int)pPixels[lCenter+0] - 26) <= 1 && abs((int)pPixels[lCenter+1] - 51) <= 1 && abs((int)pPixels[lCenter+2] - 77) <= 1,
+			"SW software point shadow mask blocks the contribution");
+
+	//Remove the occluder at half resolution: the contribution returns
+	ClearTestImage(device, imgAccum, 0.1f, 0.2f, 0.3f, 1.0f);
+	DispatchShadowPass(false, 0, 2);
 	pPixels = (unsigned char*)pReadbackData;
 	fR = pPixels[lCenter+0]/255.0f;
 	fG = pPixels[lCenter+1]/255.0f;
 	fB = pPixels[lCenter+2]/255.0f;
 	Check(fabsf(fR - 0.6f) < 0.025f && fabsf(fG - 0.7f) < 0.025f && fabsf(fB - 0.8f) < 0.025f,
-			"point light returns after removing the occluder");
+			"SW point light returns after removing the dynamic occluder");
 
 	direct.Destroy();
+	maskSw.Destroy();
+	directSw.Destroy();
 	accel.Destroy();
 	if(sampler) vkDestroySampler(device.GetDevice(), sampler, NULL);
 	device.DestroyBuffer(readbackBuffer, pReadbackAlloc);
 	device.DestroyBuffer(lightBuffer, pLightAlloc);
 	device.DestroyBuffer(frameBuffer, pFrameAlloc);
+	device.DestroyBuffer(staticNodeBuf, pSNAlloc);
+	device.DestroyBuffer(staticTriBuf, pSTAlloc);
+	device.DestroyBuffer(dynNodeBuf, pDNAlloc);
+	device.DestroyBuffer(dynTriBuf, pDTAlloc);
+	DestroyTestImage(device, imgMaskFull);
+	DestroyTestImage(device, imgMask);
 	DestroyTestImage(device, imgDiffuse);
 	DestroyTestImage(device, imgNormal);
 	DestroyTestImage(device, imgDepth);

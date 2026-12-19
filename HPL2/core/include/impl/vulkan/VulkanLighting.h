@@ -109,6 +109,7 @@ namespace hpl {
 
 	private:
 		bool EnsureGiTargets(int alWidth, int alHeight);
+		bool EnsureShadowMaskTargets(int alWidth, int alHeight);
 
 		cVulkanDevice *mpDevice;
 
@@ -151,8 +152,19 @@ namespace hpl {
 		cVulkanCompute mGather;
 		cVulkanCompute mUpsample;
 		cVulkanCompute mDirectShadows;
+		cVulkanCompute mPointShadowMaskSw;
+		cVulkanCompute mDirectShadowsSw;
 		const iTexture *mpFalloffTexture;
 		bool mbDirectShadowEnabled;
+		bool mbDirectShadowHardware;
+		bool mbDirectShadowSoftware;
+		int mlShadowMaskScale;
+		int mlShadowMaskWidth;
+		int mlShadowMaskHeight;
+		VkImage mShadowMaskImage;
+		void *mpShadowMaskAlloc;
+		VkImageView mShadowMaskView;
+		bool mbHasExtraGBuffer;
 		bool mbComputeReady;
 		bool mbHardwareProbeReady;
 		bool mbGiFormatWarned;
