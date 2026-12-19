@@ -25,7 +25,8 @@ namespace hpl {
 	//Push constants shared by the GI passes:
 	//baseCell.xyz grid base cell, grid.x spacing, grid.yzw dims,
 	//params.x ray count, params.y update stride, params.z update offset, params.w GI intensity,
-	//counts.x dynamic triangle count (0 when there is no dynamic geometry buffer).
+	//counts.x dynamic triangle count (0 when there is no dynamic geometry buffer),
+	//counts.y gather resolution scale (low-res GI is 1/scale of the screen).
 
 	//Software BVH traversal probe update
 	static const char *gpLightingProbeSoftware =
@@ -46,6 +47,10 @@ layout(std430, set = 0, binding = 3) readonly buffer Tris { Tri tris[]; } gTris;
 layout(std430, set = 0, binding = 4) readonly buffer DynNodes { Node nodes[]; } gDynNodes;
 layout(std430, set = 0, binding = 5) readonly buffer DynTris { Tri tris[]; } gDynTris;
 layout(std430, set = 0, binding = 6) writeonly buffer Probes { Probe probes[]; } gProbes;
+layout(rgba16f, set = 0, binding = 7) writeonly uniform image3D gProbeC0;
+layout(rgba16f, set = 0, binding = 8) writeonly uniform image3D gProbeC1X;
+layout(rgba16f, set = 0, binding = 9) writeonly uniform image3D gProbeC1Y;
+layout(rgba16f, set = 0, binding = 10) writeonly uniform image3D gProbeC1Z;
 layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; ivec4 counts; } pc;
 const float kRayTMin = 0.02;
 const float kRayTMax = 30.0;
@@ -267,6 +272,11 @@ void main()
 	p.c1y = vec4(c1y * shNorm, 0.0);
 	p.c1z = vec4(c1z * shNorm, 0.0);
 	gProbes.probes[idx] = p;
+	ivec3 pcoord = ivec3(ix, iy, iz);
+	imageStore(gProbeC0, pcoord, p.c0);
+	imageStore(gProbeC1X, pcoord, p.c1x);
+	imageStore(gProbeC1Y, pcoord, p.c1y);
+	imageStore(gProbeC1Z, pcoord, p.c1z);
 })GLSL";
 
 	//Hardware ray query probe update
@@ -287,6 +297,10 @@ layout(std430, set = 0, binding = 2) readonly buffer Tris { Tri tris[]; } gTris;
 layout(set = 0, binding = 3) uniform accelerationStructureEXT gTopLevel;
 layout(std430, set = 0, binding = 4) readonly buffer DynTris { Tri tris[]; } gDynTris;
 layout(std430, set = 0, binding = 5) writeonly buffer Probes { Probe probes[]; } gProbes;
+layout(rgba16f, set = 0, binding = 6) writeonly uniform image3D gProbeC0;
+layout(rgba16f, set = 0, binding = 7) writeonly uniform image3D gProbeC1X;
+layout(rgba16f, set = 0, binding = 8) writeonly uniform image3D gProbeC1Y;
+layout(rgba16f, set = 0, binding = 9) writeonly uniform image3D gProbeC1Z;
 layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; ivec4 counts; } pc;
 const float kRayTMin = 0.02;
 const float kRayTMax = 30.0;
@@ -455,23 +469,31 @@ void main()
 	p.c1y = vec4(c1y * shNorm, 0.0);
 	p.c1z = vec4(c1z * shNorm, 0.0);
 	gProbes.probes[idx] = p;
+	ivec3 pcoord = ivec3(ix, iy, iz);
+	imageStore(gProbeC0, pcoord, p.c0);
+	imageStore(gProbeC1X, pcoord, p.c1x);
+	imageStore(gProbeC1Y, pcoord, p.c1y);
+	imageStore(gProbeC1Z, pcoord, p.c1z);
 })GLSL";
 
-	//Screen-space gather of the probe field into the deferred accumulation buffer
+	//Low resolution screen-space gather of the probe field into an RGBA16F buffer
+	//(rgb = indirect diffuse, a = normalized linear depth for the bilateral upsample).
 	static const char *gpLightingGather =
 	R"GLSL(#version 450
 layout(local_size_x = 8, local_size_y = 8) in;
-struct Probe { vec4 c0; vec4 c1x; vec4 c1y; vec4 c1z; };
 layout(std430, set = 0, binding = 0) readonly buffer FrameData {
 	float mvView[16]; float mvProjection[16]; float mfNear; float mfFar;
 	int mlWidth; int mlHeight; int mlLightCount; int mlPad0; int mlPad1; int mlPad2;
 	float mvInvView[16]; vec4 mvCameraPos;
 } gFrame;
-layout(std430, set = 0, binding = 1) readonly buffer Probes { Probe probes[]; } gProbes;
-layout(set = 0, binding = 2, rgba8) readonly uniform image2D gDiffuseTex;
-layout(set = 0, binding = 3, rgba8) readonly uniform image2D gNormalTex;
-layout(set = 0, binding = 4, rgba8) readonly uniform image2D gDepthTex;
-layout(set = 0, binding = 5, rgba8) uniform image2D gAccumTex;
+layout(set = 0, binding = 1) uniform sampler3D gProbeC0;
+layout(set = 0, binding = 2) uniform sampler3D gProbeC1X;
+layout(set = 0, binding = 3) uniform sampler3D gProbeC1Y;
+layout(set = 0, binding = 4) uniform sampler3D gProbeC1Z;
+layout(set = 0, binding = 5, rgba8) readonly uniform image2D gDiffuseTex;
+layout(set = 0, binding = 6, rgba8) readonly uniform image2D gNormalTex;
+layout(set = 0, binding = 7, rgba8) readonly uniform image2D gDepthTex;
+layout(set = 0, binding = 8, rgba16f) writeonly uniform image2D gGiOut;
 layout(push_constant) uniform Push { ivec4 baseCell; vec4 grid; vec4 params; ivec4 counts; } pc;
 const float kPi = 3.14159265;
 
@@ -489,62 +511,102 @@ vec3 MulDir(float m[16], vec3 d)
 				dot(vec4(m[4], m[5], m[6], m[7]), v),
 				dot(vec4(m[8], m[9], m[10], m[11]), v));
 }
-vec3 EvalProbe(Probe p, vec3 n)
-{
-	vec3 e = 0.8862269 * p.c0.rgb;
-	e += 1.0233267 * (p.c1x.rgb * n.x + p.c1y.rgb * n.y + p.c1z.rgb * n.z);
-	return max(e, vec3(0.0));
-}
 void main()
 {
-	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-	int width = gFrame.mlWidth;
-	int height = gFrame.mlHeight;
-	if(px.x >= width || px.y >= height) return;
+	ivec2 lowPx = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 fullSize = ivec2(gFrame.mlWidth, gFrame.mlHeight);
+	int scale = max(1, pc.counts.y);
+	ivec2 lowSize = ivec2((gFrame.mlWidth + scale - 1) / scale, (gFrame.mlHeight + scale - 1) / scale);
+	if(lowPx.x >= lowSize.x || lowPx.y >= lowSize.y) return;
 
+	ivec2 px = clamp(ivec2((vec2(lowPx) + 0.5) * float(scale)), ivec2(0), fullSize - 1);
 	vec4 diff = imageLoad(gDiffuseTex, px);
 	vec4 normalEnc = imageLoad(gNormalTex, px);
 	vec4 depthPacked = imageLoad(gDepthTex, px);
 
 	float fDepthNorm = dot(depthPacked.rgb, vec3(1.0, 1.0 / 255.0, 1.0 / (255.0 * 255.0)));
-	if(fDepthNorm <= 0.0001) return;
+	if(fDepthNorm <= 0.0001)
+	{
+		imageStore(gGiOut, lowPx, vec4(0.0, 0.0, 0.0, fDepthNorm));
+		return;
+	}
 
 	vec3 viewNormal = normalize(normalEnc.rgb * 2.0 - 1.0);
-	vec2 ndc = (vec2(px) + 0.5) / vec2(float(width), float(height)) * 2.0 - 1.0;
+	vec2 ndc = (vec2(px) + 0.5) / vec2(float(gFrame.mlWidth), float(gFrame.mlHeight)) * 2.0 - 1.0;
 	float farPlane = gFrame.mfFar;
 	float p00 = gFrame.mvProjection[0];
 	float p11 = gFrame.mvProjection[5];
-	if(abs(p00) < 1e-8 || abs(p11) < 1e-8) return;
+	vec3 indirect = vec3(0.0);
+	if(abs(p00) >= 1e-8 && abs(p11) >= 1e-8)
+	{
+		vec3 farPos = vec3(ndc.x * farPlane / p00, ndc.y * farPlane / p11, -farPlane);
+		vec3 viewPos = farPos * fDepthNorm;
+		vec3 worldPos = MulPoint(gFrame.mvInvView, viewPos);
+		vec3 worldNormal = normalize(MulDir(gFrame.mvInvView, viewNormal));
 
-	vec3 farPos = vec3(ndc.x * farPlane / p00, ndc.y * farPlane / p11, -farPlane);
-	vec3 viewPos = farPos * fDepthNorm;
-	vec3 worldPos = MulPoint(gFrame.mvInvView, viewPos);
-	vec3 worldNormal = normalize(MulDir(gFrame.mvInvView, viewNormal));
+		vec3 dims = pc.grid.yzw;
+		vec3 uvw = (worldPos / pc.grid.x - vec3(pc.baseCell.xyz)) / dims;
+		if(all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThanEqual(uvw, vec3(1.0))))
+		{
+			vec3 c0 = textureLod(gProbeC0, uvw, 0.0).rgb;
+			vec3 c1x = textureLod(gProbeC1X, uvw, 0.0).rgb;
+			vec3 c1y = textureLod(gProbeC1Y, uvw, 0.0).rgb;
+			vec3 c1z = textureLod(gProbeC1Z, uvw, 0.0).rgb;
+			vec3 e = 0.8862269 * c0 + 1.0233267 * (c1x * worldNormal.x + c1y * worldNormal.y + c1z * worldNormal.z);
+			e = max(e, vec3(0.0));
+			vec3 albedo = max(diff.rgb, vec3(0.0));
+			indirect = albedo * e * (pc.params.w / kPi);
+			if(any(isnan(indirect)) || any(isinf(indirect))) indirect = vec3(0.0);
+		}
+	}
+	imageStore(gGiOut, lowPx, vec4(indirect, fDepthNorm));
+})GLSL";
 
-	float spacing = pc.grid.x;
-	vec3 dims = pc.grid.yzw;
-	vec3 rel = worldPos / spacing - 0.5 - vec3(pc.baseCell.xyz);
-	ivec3 base = ivec3(floor(rel));
-	if(base.x < 0 || base.y < 0 || base.z < 0) return;
-	if(base.x >= int(dims.x) - 1 || base.y >= int(dims.y) - 1 || base.z >= int(dims.z) - 1) return;
-	vec3 frac = rel - vec3(base);
+	//Full resolution bilateral upsample of the low resolution indirect buffer into the
+	//accumulation buffer (depth-aware joint bilateral filter).
+	static const char *gpLightingUpsample =
+	R"GLSL(#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba16f) readonly uniform image2D gGiIn;
+layout(set = 0, binding = 1, rgba8) readonly uniform image2D gDepthTex;
+layout(set = 0, binding = 2, rgba8) uniform image2D gAccumTex;
+layout(push_constant) uniform Push { ivec4 dims; int scale; } pc;
 
-	vec3 irradiance = vec3(0.0);
-	for(int c = 0; c < 8; ++c)
+float UnpackDepth(vec4 packed)
+{
+	return dot(packed.rgb, vec3(1.0, 1.0 / 255.0, 1.0 / (255.0 * 255.0)));
+}
+void main()
+{
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 fullSize = ivec2(pc.dims.x, pc.dims.y);
+	ivec2 lowSize = ivec2(pc.dims.z, pc.dims.w);
+	if(px.x >= fullSize.x || px.y >= fullSize.y) return;
+
+	float centerDepth = UnpackDepth(imageLoad(gDepthTex, px));
+	if(centerDepth <= 0.0001) return;
+
+	float scale = float(max(1, pc.scale));
+	vec2 lcoord = (vec2(px) + 0.5) / scale - 0.5;
+	ivec2 base = ivec2(floor(lcoord));
+	vec2 f = lcoord - vec2(base);
+
+	vec3 sum = vec3(0.0);
+	float wsum = 0.0;
+	for(int c = 0; c < 4; ++c)
 	{
 		int cx = c & 1;
 		int cy = (c >> 1) & 1;
-		int cz = (c >> 2) & 1;
-		ivec3 pi = base + ivec3(cx, cy, cz);
-		float w = (cx > 0 ? frac.x : 1.0 - frac.x) * (cy > 0 ? frac.y : 1.0 - frac.y) * (cz > 0 ? frac.z : 1.0 - frac.z);
-		if(w <= 0.0001) continue;
-		int idx = pi.x + int(dims.x) * (pi.y + int(dims.y) * pi.z);
-		irradiance += EvalProbe(gProbes.probes[idx], worldNormal) * w;
+		ivec2 lp = clamp(base + ivec2(cx, cy), ivec2(0), lowSize - 1);
+		vec4 gi = imageLoad(gGiIn, lp);
+		if(gi.a <= 0.0001) continue;
+		float w = (cx > 0 ? f.x : 1.0 - f.x) * (cy > 0 ? f.y : 1.0 - f.y);
+		w *= 1.0 / (1.0 + abs(gi.a - centerDepth) * 128.0);
+		sum += gi.rgb * w;
+		wsum += w;
 	}
-
-	vec3 albedo = max(diff.rgb, vec3(0.0));
-	vec3 indirect = albedo * irradiance * (pc.params.w / kPi);
-	if(any(isnan(indirect)) || any(isinf(indirect))) return;
+	if(wsum <= 0.00001) return;
+	vec3 indirect = sum / wsum;
 
 	vec4 accum = imageLoad(gAccumTex, px);
 	accum.rgb += indirect;

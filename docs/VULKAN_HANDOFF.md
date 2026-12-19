@@ -127,8 +127,11 @@ diffuse texture color. Probe updates are amortized (a slice per frame; full refr
 or grid origin changes); `HPL_LIGHTING_QUALITY=low|medium|high` selects the preset. Dynamic
 submeshes are collected from the dynamic container every 4th frame into a second BVH and a
 two-instance TLAS (static custom index 0, dynamic 1), so moving objects occlude and bounce GI in
-both traversal paths. Gameplay lighting and the sanity system must stay untouched (see the
-lighting plan).
+both traversal paths. Probe SH data is also stored in four hardware-filtered RGBA16F 3D textures:
+the gather runs at reduced resolution (1/4 low, 1/2 medium, 1/1 high) using four trilinear
+texture fetches, then a depth-aware joint bilateral upsample adds the indirect result to the
+accumulation buffer. Gameplay lighting and the sanity system must stay untouched (see the lighting
+plan).
 
 ## Known gaps and risks
 

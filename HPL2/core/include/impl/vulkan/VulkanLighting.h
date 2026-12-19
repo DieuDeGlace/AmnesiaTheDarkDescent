@@ -106,6 +106,8 @@ namespace hpl {
 		VkBuffer GetDynamicTriangleBuffer(){ return mVTriangleBufferDyn; }
 
 	private:
+		bool EnsureGiTargets(int alWidth, int alHeight);
+
 		cVulkanDevice *mpDevice;
 
 		VkBuffer mvLightBuffer[kVulkanMaxFramesInFlight];
@@ -145,11 +147,26 @@ namespace hpl {
 		cVulkanCompute mProbeSoftware;
 		cVulkanCompute mProbeHardware;
 		cVulkanCompute mGather;
+		cVulkanCompute mUpsample;
 		bool mbComputeReady;
 		bool mbHardwareProbeReady;
 		bool mbGiFormatWarned;
 		VkBuffer mVProbeBuffer;
 		void *mpProbeAlloc;
+
+		//Probe field as four hardware-filtered 3D textures (SH L1 coefficients, RGBA16F)
+		VkImage mvProbeImage[4];
+		void *mvpProbeImageAlloc[4];
+		VkImageView mvProbeImageView[4];
+		VkSampler mProbeSampler;
+
+		//Low resolution indirect buffer: RGB indirect, A normalized linear depth
+		VkImage mGiImage;
+		void *mpGiImageAlloc;
+		VkImageView mGiImageView;
+		int mlGiWidth;
+		int mlGiHeight;
+		int mlGatherScale;
 
 		//GI quality preset: grid dims, rays per probe and probe update amortization
 		int mlProbeDimX;
