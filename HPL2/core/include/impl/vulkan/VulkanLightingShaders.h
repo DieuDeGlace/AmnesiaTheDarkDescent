@@ -565,6 +565,8 @@ void main()
 		vec3 vUp = cross(vSide, vDir);
 		float fSize = gFrame.vShadowSize.z != 0 ? light.vParams.x : 0.0;
 		float fRing = gFrame.vShadowSize.z != 0 ? light.vParams.w : 0.0;
+		//Without the ring all rays go to the middle, where there often is a part of the lamp
+		float fClearance = fRing < light.vParams.w ? max(light.vShadowSource.w, 0.5) : light.vShadowSource.w;
 
 		//The first two points are on opposite sides. If they agree, the pixel is most likely not at the edge of a shadow.
 		int lSeen = 0;
@@ -577,7 +579,7 @@ void main()
 			float fAngle = fSample * kGoldenAngle;
 			vec2 vCircle = vec2(cos(fAngle), sin(fAngle));
 			vec3 vLightPos = light.vShadowSource.xyz + (vSide * vCircle.x + vUp * vCircle.y) * fRadius + vec3(vCircle.x, 0.0, vCircle.y) * fRing;
-			if(IsLightVisible(vRayPos, vLightPos, light.vShadowSource.w)) ++lSeen;
+			if(IsLightVisible(vRayPos, vLightPos, fClearance)) ++lSeen;
 		}
 		lVisible = bitfieldInsert(lVisible, uint(lSeen * 15 / lTraced), i * 4, 4);
 	}

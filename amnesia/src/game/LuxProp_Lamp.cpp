@@ -389,8 +389,9 @@ void cLuxProp_Lamp::SetupShadowSource()
 		fRingRadius /= (float)mvBillboards.size();
 	}
 
-	//Enough for nearly all of the light to get out of the lanterns and torches in the game, large lamps need a bit more
-	const float fClearance = cMath::Clamp(fRingRadius, 0.35f, 0.5f);
+	//A single flame is inside of a lantern or torch that must not block the light.
+	//Candles in a ring are out in the open, and what holds them up must cast a shadow.
+	const float fClearance = fRingRadius > 0 ? 0.15f : 0.35f;
 
 	const float fMaxDistance = 2.5f;
 	for(size_t i=0; i<mvLights.size(); ++i)

@@ -418,6 +418,19 @@ static void TestSoftEdges(cTestRoom& aRoom, bool abSoftware)
 		//The edge is 3 to 4 pixels wide here. Less resolution makes it softer, also for hard shadows.
 		Check(lQuality > 0 ? lBetween >= 2 : (lResolution < 2 || lBetween <= 1), sText);
 	}
+
+	////////////////////////////
+	// Hard shadows do not use the ring of flames, the middle of the lamp must not block the light then
+	cLightingLight ringLight = cTestRoom::GetLight(gvLightPos, 1);
+	ringLight.mvParams[3] = 1.0f;
+	aRoom.SetSettings(GetSettings(abSoftware, eShadowMapQuality_Low, eShadowMapResolution_High));
+	aRoom.Begin();
+	aRoom.mpLighting->AddShadowLight(ringLight);
+	aRoom.AddCube(gvLightPos, 0.8f, true);
+	aRoom.End();
+	aRoom.Read("ring_low");
+	aRoom.Swap();
+	Check(aRoom.GetColor(gvFloorUnderLight).x > 85, "a ring of flames with hard shadows");
 }
 
 //----------------------------------------------------
