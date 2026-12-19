@@ -51,7 +51,7 @@ Options menu, Graphics, Advanced. Applied without a restart.
 | --- | --- | --- |
 | Lighting | `LightingQuality` 0-3 | Off / Low / Medium / High. Size of the grid, rays per probe and probes per frame. Off is the original look. |
 | Shadows | `ShadowsActive` | Also turns ray traced shadows on and off. |
-| Shadow quality | `ShadowQuality` 0-2 | Hard / soft / soft with 4 rays. Spot light shadow maps as before (those need a restart). |
+| Shadow quality | `ShadowQuality` 0-2 | Hard / soft / soft with up to 4 rays. Spot light shadow maps as before (those need a restart). |
 | Shadow resolution | `ShadowResolution` 0-2 | Mask in 1/4, 1/2 or full resolution. Spot light shadow maps as before (those need a restart). |
 
 The language files of the game have no text for "Lighting", so the English text in `LuxMainMenu_Options.cpp` is used. Add
@@ -73,6 +73,10 @@ moving objects and 8 shadow lights in 1920x1080. Radeon PRO W6600, CPU + GPU tim
 | Medium, medium, high (`2 1 2`, default) | 1.58 ms | 2.08 ms |
 | High, high, high (`3 2 2`) | 3.32 ms | 3.98 ms |
 | Medium, medium, medium with software rays | 2.51 ms | 3.15 ms |
+
+The time of the shadows depends on how much of the screen the lights reach. In a real map (`00_rainy_hall`) they took 5.6 ms
+with high quality and resolution. With lights that reach 20 m the benchmark (`2 2 2 0 20`) is about as heavy: 9.3 ms, and 5.1 ms
+since all 4 rays are only used where the first 2 do not agree. Medium quality takes 2.8 ms.
 
 The GPU time of each pass is in `hpl.log` when a map is changed or the game ends.
 

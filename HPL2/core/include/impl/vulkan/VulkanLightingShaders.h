@@ -550,6 +550,10 @@ void main()
 		float fDistSqr = dot(vToLight, vToLight);
 		if(fDistSqr >= light.vPosRadius.w * light.vPosRadius.w || dot(vToLight, vNormal) <= 0.0) continue;
 
+		//Too weak to be seen, with or without a shadow
+		float fStrongest = max(max(light.vDiffuse.r, light.vDiffuse.g), max(light.vDiffuse.b, light.vDiffuse.a));
+		if(fStrongest * light.vParams.z * (1.0 - fDistSqr / (light.vPosRadius.w * light.vPosRadius.w)) < 0.002) continue;
+
 		////////////////////////////
 		// Points on a disk that faces the surface, as large as the light source
 		vec3 vDir = vToLight / sqrt(fDistSqr);
@@ -557,16 +561,19 @@ void main()
 		vec3 vUp = cross(vSide, vDir);
 		float fSize = gFrame.vShadowSize.z != 0 ? light.vParams.x : 0.0;
 
+		//The first two points are on opposite sides. If they agree, the pixel is most likely not at the edge of a shadow.
 		int lSeen = 0;
-		for(int j = 0; j < lRays; ++j)
+		int lTraced = 0;
+		for(; lTraced < lRays; ++lTraced)
 		{
-			float fSample = float(lPattern * lRays + j);
+			if(lTraced == 2 && lSeen != 1) break;
+			float fSample = float(lPattern * lRays + lTraced);
 			float fRadius = fSize * sqrt((fSample + 0.5) / float(16 * lRays));
 			float fAngle = fSample * kGoldenAngle;
 			vec3 vLightPos = light.vPosRadius.xyz + (vSide * cos(fAngle) + vUp * sin(fAngle)) * fRadius;
 			if(IsLightVisible(vRayPos, vLightPos)) ++lSeen;
 		}
-		lVisible = bitfieldInsert(lVisible, uint(lSeen * 15 / lRays), i * 4, 4);
+		lVisible = bitfieldInsert(lVisible, uint(lSeen * 15 / lTraced), i * 4, 4);
 	}
 	imageStore(gShadowMap, vPixel, uvec4(lVisible));
 }
