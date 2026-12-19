@@ -234,6 +234,7 @@ namespace hpl {
 
 		cWorld *mpLightingWorld;	//World the lighting static geometry was built for
 		int mlLightingDynamicCounter;	//Frames until the dynamic lighting geometry is refreshed again
+		std::vector<iLight*> mvLightingHandledPointLights;	//Point lights rendered with ray traced shadows by the lighting layer
 
 		////////////////
 		//Draw helpers

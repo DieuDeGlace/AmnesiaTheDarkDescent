@@ -181,6 +181,8 @@ namespace hpl {
 		  mlPrevDynamicTriCount(0),
 		  mbHardwareDynamicOk(true),
 		  mbDynamicWarned(false),
+		  mpFalloffTexture(NULL),
+		  mbDirectShadowEnabled(false),
 		  mpGfx(NULL),
 		  mbComputeReady(false),
 		  mbHardwareProbeReady(false),
@@ -413,6 +415,28 @@ namespace hpl {
 		}
 
 		///////////////
+		// Ray traced point light direct shadows (hardware ray query only). Bindings: frame, lights,
+		// diffuse, normal, depth, specular, accumulation, acceleration structure, falloff LUT.
+		if(mpDevice->GetRayQuerySupported())
+		{
+			cVulkanComputeBinding directBindings[9] = {
+				cVulkanComputeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+				cVulkanComputeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+				cVulkanComputeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+				cVulkanComputeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+				cVulkanComputeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+				cVulkanComputeBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+				cVulkanComputeBinding(6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+				cVulkanComputeBinding(7, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
+				cVulkanComputeBinding(8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+			};
+			if(mDirectShadows.Create(mpDevice, pCompiler, gpLightingDirectPointShadows, "LightingDirectPointShadows", directBindings, 9, 0))
+				mbDirectShadowEnabled = true;
+			else
+				Warning("Could not create the ray traced point light shadow pipeline\n");
+		}
+
+		///////////////
 		// Probe update (hardware ray query), optional. The acceleration structure comes with the static geometry.
 		// Bindings: lights, frame, static tris, acceleration structure, dynamic tris, probes, probe textures
 		if(mpDevice->GetRayQuerySupported())
@@ -436,9 +460,10 @@ namespace hpl {
 		}
 
 		mbComputeReady = true;
-		Log(" Lighting GI compute ready: software probe + gather%s (grid %dx%dx%d, %d rays, update 1/%d, gather 1/%d)\n",
+		Log(" Lighting GI compute ready: software probe + gather%s (grid %dx%dx%d, %d rays, update 1/%d, gather 1/%d)%s\n",
 			mbHardwareProbeReady ? ", hardware ray query probe" : "",
-			mlProbeDimX, mlProbeDimY, mlProbeDimZ, mlProbeRays, mlProbeUpdateStride, mlGatherScale);
+			mlProbeDimX, mlProbeDimY, mlProbeDimZ, mlProbeRays, mlProbeUpdateStride, mlGatherScale,
+			mbDirectShadowEnabled ? ", point light ray shadows" : "");
 		return true;
 	}
 
@@ -450,8 +475,11 @@ namespace hpl {
 		mProbeHardware.Destroy();
 		mGather.Destroy();
 		mUpsample.Destroy();
+		mDirectShadows.Destroy();
 		mbComputeReady = false;
 		mbHardwareProbeReady = false;
+		mbDirectShadowEnabled = false;
+		mpFalloffTexture = NULL;
 		mpGfx = NULL;
 		mAccelStructure.Destroy();
 		if(mpDevice)
@@ -752,6 +780,20 @@ namespace hpl {
 	bool cVulkanLighting::IsAvailable()
 	{
 		return mbInitialized;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanLighting::SupportsRayTracedPointLights()
+	{
+		return mbComputeReady && mbDirectShadowEnabled && mbInitialized && mAccelStructure.IsValid();
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanLighting::SetPointFalloffTexture(iTexture *apTexture)
+	{
+		mpFalloffTexture = apTexture;
 	}
 
 	//-----------------------------------------------------------------------
@@ -1083,8 +1125,73 @@ namespace hpl {
 		unsigned int lUpGroupsX = (unsigned int)((lWidth + 7) / 8);
 		unsigned int lUpGroupsY = (unsigned int)((lHeight + 7) / 8);
 		mUpsample.Dispatch(cmd, upWrites, 3, &upPush, sizeof(upPush), lUpGroupsX, lUpGroupsY, 1);
+		cVulkanDevice::AddFullBarrier(cmd);
 
-		//Indirect writes must be visible to the later graphics passes reading the accumulation buffer
+		////////////////////////////
+		// Ray traced point light direct shadows for the handled point lights (hardware ray query)
+		if(mbDirectShadowEnabled && mAccelStructure.IsValid() && mpFalloffTexture!=NULL && mpGBufferTextures[3]!=NULL)
+		{
+			cVulkanTexture *pSpec = const_cast<cVulkanTexture*>(static_cast<const cVulkanTexture*>(mpGBufferTextures[3]));
+			cVulkanTexture *pFalloff = const_cast<cVulkanTexture*>(static_cast<const cVulkanTexture*>(mpFalloffTexture));
+			VkImageView specView = (pSpec && pSpec->GetVulkanFormat()==VK_FORMAT_R8G8B8A8_UNORM) ? pSpec->GetAttachmentView(0,0) : VK_NULL_HANDLE;
+			cVulkanImage *pFalloffImage = pFalloff ? pFalloff->GetCurrentImage() : NULL;
+			VkImageView falloffView = pFalloffImage ? pFalloffImage->mView : VK_NULL_HANDLE;
+			VkSampler falloffSampler = VK_NULL_HANDLE;
+			if(pFalloff && falloffView!=VK_NULL_HANDLE)
+			{
+				cVulkanSamplerKey key;
+				pFalloff->GetSamplerKey(&key);
+				falloffSampler = mpGfx->GetSampler(key);
+			}
+
+			VkAccelerationStructureKHR tlasDirect = mAccelStructure.GetHandle();
+			if(specView!=VK_NULL_HANDLE && falloffView!=VK_NULL_HANDLE && falloffSampler!=VK_NULL_HANDLE && tlasDirect!=VK_NULL_HANDLE)
+			{
+				VkDescriptorImageInfo directImages[5] = {};
+				directImages[0].imageView = diffuseView;
+				directImages[1].imageView = normalView;
+				directImages[2].imageView = depthView;
+				directImages[3].imageView = specView;
+				directImages[4].imageView = accumView;
+				for(int i=0; i<5; ++i) directImages[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+				VkDescriptorImageInfo falloffInfo = {};
+				falloffInfo.sampler = falloffSampler;
+				falloffInfo.imageView = falloffView;
+				falloffInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+				VkWriteDescriptorSetAccelerationStructureKHR directAs = {};
+				directAs.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+				directAs.accelerationStructureCount = 1;
+				directAs.pAccelerationStructures = &tlasDirect;
+
+				VkDescriptorBufferInfo directBufs[2] = { frameInfo, lightInfo };
+				VkWriteDescriptorSet directWrites[9] = {};
+				for(int i=0; i<9; ++i)
+				{
+					directWrites[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+					directWrites[i].dstBinding = (unsigned int)i;
+					directWrites[i].descriptorCount = 1;
+				}
+				directWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+				directWrites[0].pBufferInfo = &directBufs[0];
+				directWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+				directWrites[1].pBufferInfo = &directBufs[1];
+				for(int i=0; i<5; ++i)
+				{
+					directWrites[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+					directWrites[2 + i].pImageInfo = &directImages[i];
+				}
+				directWrites[7].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+				directWrites[7].pNext = &directAs;
+				directWrites[8].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+				directWrites[8].pImageInfo = &falloffInfo;
+
+				mDirectShadows.Dispatch(cmd, directWrites, 9, NULL, 0, lUpGroupsX, lUpGroupsY, 1);
+			}
+		}
+
+		//Indirect and point light writes must be visible to the later graphics passes reading the accumulation buffer
 		mpGfx->FullBarrier();
 	}
 

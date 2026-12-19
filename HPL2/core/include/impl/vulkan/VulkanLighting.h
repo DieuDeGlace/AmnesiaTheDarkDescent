@@ -59,6 +59,8 @@ namespace hpl {
 		/////////////// iLighting ///////////////
 
 		bool IsAvailable() override;
+		bool SupportsRayTracedPointLights() override;
+		void SetPointFalloffTexture(iTexture *apTexture) override;
 		void BeginFrame() override;
 		void AddLight(const cLightingLight &aLight) override;
 		void SetStaticGeometry(const cLightingTriangle *apTriangles, int alTriangleCount) override;
@@ -148,6 +150,9 @@ namespace hpl {
 		cVulkanCompute mProbeHardware;
 		cVulkanCompute mGather;
 		cVulkanCompute mUpsample;
+		cVulkanCompute mDirectShadows;
+		const iTexture *mpFalloffTexture;
+		bool mbDirectShadowEnabled;
 		bool mbComputeReady;
 		bool mbHardwareProbeReady;
 		bool mbGiFormatWarned;

@@ -613,5 +613,128 @@ void main()
 	imageStore(gAccumTex, px, accum);
 })GLSL";
 
+	//Ray traced point light direct shadows for the lights taken over from the raster deferred pass.
+	//Only point lights with the default linear falloff and no gobo are handled (candles, torches).
+	static const char *gpLightingDirectPointShadows =
+	R"GLSL(#version 460
+#extension GL_EXT_ray_query : require
+layout(local_size_x = 8, local_size_y = 8) in;
+struct Light { vec4 posRadius; vec4 dirHalfAngle; vec4 diffuse; vec4 params; vec4 boxExtents; };
+layout(std430, set = 0, binding = 0) readonly buffer FrameData {
+	float mvView[16]; float mvProjection[16]; float mfNear; float mfFar;
+	int mlWidth; int mlHeight; int mlLightCount; int mlPad0; int mlPad1; int mlPad2;
+	float mvInvView[16]; vec4 mvCameraPos;
+} gFrame;
+layout(std430, set = 0, binding = 1) readonly buffer Lights { Light lights[]; } gLights;
+layout(set = 0, binding = 2, rgba8) readonly uniform image2D gDiffuseTex;
+layout(set = 0, binding = 3, rgba8) readonly uniform image2D gNormalTex;
+layout(set = 0, binding = 4, rgba8) readonly uniform image2D gDepthTex;
+layout(set = 0, binding = 5, rgba8) readonly uniform image2D gSpecTex;
+layout(set = 0, binding = 6, rgba8) uniform image2D gAccumTex;
+layout(set = 0, binding = 7) uniform accelerationStructureEXT gTopLevel;
+layout(set = 0, binding = 8) uniform sampler1D gFalloff;
+
+vec3 MulPoint(float m[16], vec3 p)
+{
+	vec4 v = vec4(p, 1.0);
+	return vec3(dot(vec4(m[0], m[1], m[2], m[3]), v),
+				dot(vec4(m[4], m[5], m[6], m[7]), v),
+				dot(vec4(m[8], m[9], m[10], m[11]), v));
+}
+vec3 MulDir(float m[16], vec3 d)
+{
+	vec4 v = vec4(d, 0.0);
+	return vec3(dot(vec4(m[0], m[1], m[2], m[3]), v),
+				dot(vec4(m[4], m[5], m[6], m[7]), v),
+				dot(vec4(m[8], m[9], m[10], m[11]), v));
+}
+float UnpackDepth(vec4 packed)
+{
+	return dot(packed.rgb, vec3(1.0, 1.0 / 255.0, 1.0 / (255.0 * 255.0)));
+}
+void main()
+{
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if(px.x >= gFrame.mlWidth || px.y >= gFrame.mlHeight) return;
+
+	vec4 diff = imageLoad(gDiffuseTex, px);
+	vec4 normalEnc = imageLoad(gNormalTex, px);
+	vec4 depthPacked = imageLoad(gDepthTex, px);
+	float fDepthNorm = UnpackDepth(depthPacked);
+	if(fDepthNorm <= 0.0001) return;
+
+	vec4 specVal = imageLoad(gSpecTex, px);
+	vec3 viewNormal = normalize(normalEnc.rgb * 2.0 - 1.0);
+	vec2 ndc = (vec2(px) + 0.5) / vec2(float(gFrame.mlWidth), float(gFrame.mlHeight)) * 2.0 - 1.0;
+	float farPlane = gFrame.mfFar;
+	float p00 = gFrame.mvProjection[0];
+	float p11 = gFrame.mvProjection[5];
+	if(abs(p00) < 1e-8 || abs(p11) < 1e-8) return;
+
+	vec3 farPos = vec3(ndc.x * farPlane / p00, ndc.y * farPlane / p11, -farPlane);
+	vec3 worldPos = MulPoint(gFrame.mvInvView, farPos * fDepthNorm);
+	vec3 worldNormal = normalize(MulDir(gFrame.mvInvView, viewNormal));
+	vec3 toCam = gFrame.mvCameraPos.xyz - worldPos;
+	float camDist = length(toCam);
+	if(camDist < 1e-5) return;
+	vec3 viewDir = toCam / camDist;
+	vec3 albedo = diff.rgb;
+
+	vec3 sum = vec3(0.0);
+	int count = gFrame.mlLightCount;
+	for(int i = 0; i < count; ++i)
+	{
+		Light light = gLights.lights[i];
+		//Only lights flagged as handled by the direct shadow pass
+		if(light.params.w < 0.5) continue;
+		int type = int(light.params.y + 0.5);
+		if(type != 0) continue;
+
+		float radius = light.posRadius.w;
+		if(radius <= 0.0001) continue;
+		vec3 toLight = light.posRadius.xyz - worldPos;
+		float d2 = dot(toLight, toLight);
+		float r2 = radius * radius;
+		if(d2 >= r2) continue;
+		float dist = sqrt(d2);
+		if(dist < 0.0001) continue;
+		vec3 ldir = toLight / dist;
+		float ndotl = max(dot(worldNormal, ldir), 0.0);
+
+		float atten = textureLod(gFalloff, clamp(d2 / r2, 0.0, 1.0), 0.0).r;
+		if(atten <= 0.0001) continue;
+
+		//Ray traced point light shadow (static + dynamic geometry in the TLAS)
+		vec3 shadowOrigin = worldPos + worldNormal * 0.03;
+		vec3 toLightB = light.posRadius.xyz - shadowOrigin;
+		float shadowDist = length(toLightB);
+		if(shadowDist > 0.08)
+		{
+			rayQueryEXT rq;
+			rayQueryInitializeEXT(rq, gTopLevel, gl_RayFlagsOpaqueEXT, 0xFF, shadowOrigin, 0.02, toLightB / shadowDist, shadowDist - 0.05);
+			while(rayQueryProceedEXT(rq)) {}
+			if(rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) continue;
+		}
+
+		vec3 lightColor = light.diffuse.rgb;
+		vec3 diffuse = albedo * lightColor * ndotl;
+		vec3 specular = vec3(0.0);
+		if(light.diffuse.a > 0.0)
+		{
+			vec3 halfVec = normalize(ldir + viewDir);
+			float specPower = exp2(specVal.y * 10.0) + 1.0;
+			specular = vec3(light.diffuse.a * specVal.x * pow(clamp(dot(halfVec, worldNormal), 0.0, 1.0), specPower)) * lightColor;
+		}
+		sum += (diffuse + specular) * atten;
+	}
+
+	if(dot(sum, sum) > 1e-12)
+	{
+		vec4 accum = imageLoad(gAccumTex, px);
+		accum.rgb += sum;
+		imageStore(gAccumTex, px, accum);
+	}
+})GLSL";
+
 }
 #endif // HPL_VULKAN_LIGHTING_SHADERS_H

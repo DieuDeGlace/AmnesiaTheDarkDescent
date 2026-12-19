@@ -67,6 +67,37 @@ separate ray-traced value, which is where its sanity behaviour diverges. We do n
    - Fixed per-frame ray budget, amortized tracing, history reset only on map change or camera cut.
    - Automatic quality downgrade from frame time; hardware RT path gets the higher presets.
 
+## Direct point light shadows (ray traced, range selected)
+
+The original deferred renderer only renders shadow maps for spot lights (and only when the light
+has `CastShadows` set). Table candles, torches and similar lamps are `PointLight`s with the default
+`core_falloff_linear` LUT, no gobo and no shadow support.
+
+The Vulkan lighting layer takes over a small, bounded set of point lights on the main view:
+
+- **Selection (range / cluster style)**: `cRendererDeferred::AddLightsToLighting` picks point
+  lights that are visible, intersect the view frustum, are within 18 m of the camera, have no gobo
+  and use the default falloff LUT, excluding the camera-following `PlayerDarknessAmbient` light.
+  The nearest 8 candidates are selected. The selected lights are removed from the raster deferred
+  light list for the main view and are rendered by a compute pass instead; reflections keep the
+  original unshadowed raster path.
+- **Direct shadow compute (`LightingDirectPointShadows`)**: reconstructs world position/normal from
+  the G-buffer, evaluates the same diffuse + Blinn-Phong specular terms as `deferred_light_frag`
+  using the default falloff LUT, and traces one shadow ray per covered pixel per handled light
+  through the static+dynamic TLAS (hardware ray query). Shadowed hits are discarded.
+- **Fallback**: without hardware ray query (Kepler/GCN/Skylake) nothing is taken over; those lights
+  keep their original unshadowed raster rendering.
+- **Overhead**: bounded by 8 lights per frame, only for pixels inside a handled light's radius, one
+  ray per covered pixel, no extra shadow maps or render passes. Dynamic occluders participate via
+  the existing two-instance TLAS.
+
+Sanity/gameplay is unaffected: light objects, their `CastShadows` flags, radii and colors are never
+modified; the handling is renderer-only.
+
+Possible follow-ups: tile/cluster lists for >8 lights, software-traced point shadows at reduced
+resolution, cached cube/dual-paraboloid shadow maps for non-RT GPUs, and flicker/importance
+weighting in the selection.
+
 ## Milestones
 
 - [x] **M1a** device capabilities + log (`VulkanDevice`)
@@ -122,6 +153,9 @@ separate ray-traced value, which is where its sanity behaviour diverges. We do n
 - `VulkanRayTraceTest` builds a test scene BVH, checks a CPU reference trace, then runs the
   software traversal compute shader and (when supported) a hardware ray query compute shader on
   the same rays and compares both against the CPU reference.
+- `VulkanPointShadowTest` runs the ray traced point shadow compute pass: the handled point light
+  contribution is added when visible, blocked when a dynamic occluder is added to the TLAS, and
+  returns when the occluder is removed.
 - `VulkanGiTest` runs the probe update on a floor + point light scene through the software BVH
   and hardware ray query (checking bounce, color and occlusion below the floor, and that both
   agree), then runs the gather on synthetic RGBA8 G-buffer images and checks the indirect

@@ -1861,6 +1861,62 @@ namespace hpl {
 		tLightList *pLights = mpCurrentWorld->GetLightList();
 		if(pLights==NULL) return;
 
+		////////////////////////////////
+		// Pick the point lights that get ray traced shadows: default falloff, no gobo, visible
+		// in the view frustum and within range of the camera. At most 8 nearest lights are taken
+		// over from the raster deferred pass so the per-pixel shadow ray cost stays bounded.
+		mvLightingHandledPointLights.clear();
+		if(apLighting->SupportsRayTracedPointLights() && mpCurrentFrustum!=NULL)
+		{
+			const float kfPointShadowMaxDist = 18.0f;
+			const int klMaxPointShadowLights = 8;
+
+			class cPointShadowCandidate
+			{
+			public:
+				iLight *mpLight;
+				float mfDistSq;
+			};
+			std::vector<cPointShadowCandidate> vCandidates;
+			cVector3f vCamPos = mpCurrentFrustum->GetOrigin();
+
+			for(tLightListIt it = pLights->begin(); it != pLights->end(); ++it)
+			{
+				iLight *pLight = *it;
+				if(pLight==NULL || pLight->IsVisible()==false) continue;
+				if(pLight->GetLightType() != eLightType_Point) continue;
+				if(pLight->GetGoboTexture()!=NULL) continue;
+				//Darkness eye adaptation light follows the camera and must keep its original look
+				if(pLight->GetName() == "PlayerDarknessAmbient") continue;
+
+				iTexture *pFalloff = pLight->GetFalloffMap();
+				if(pFalloff==NULL || pFalloff->GetName() != "core_falloff_linear") continue;
+
+				if(mpCurrentFrustum->CollideBoundingVolume(pLight->GetBoundingVolume()) == eCollision_Outside) continue;
+
+				float fDistSq = cMath::Vector3DistSqr(pLight->GetWorldPosition(), vCamPos);
+				if(fDistSq > kfPointShadowMaxDist*kfPointShadowMaxDist) continue;
+
+				cPointShadowCandidate cand;
+				cand.mpLight = pLight;
+				cand.mfDistSq = fDistSq;
+				vCandidates.push_back(cand);
+			}
+
+			std::sort(vCandidates.begin(), vCandidates.end(),
+						[](const cPointShadowCandidate &a, const cPointShadowCandidate &b){ return a.mfDistSq < b.mfDistSq; });
+
+			int lCount = (int)vCandidates.size();
+			if(lCount > klMaxPointShadowLights) lCount = klMaxPointShadowLights;
+			iTexture *pFalloffTexture = NULL;
+			for(int i=0; i<lCount; ++i)
+			{
+				mvLightingHandledPointLights.push_back(vCandidates[i].mpLight);
+				if(i==0) pFalloffTexture = vCandidates[i].mpLight->GetFalloffMap();
+			}
+			apLighting->SetPointFalloffTexture(pFalloffTexture);
+		}
+
 		for(tLightListIt it = pLights->begin(); it != pLights->end(); ++it)
 		{
 			iLight *pLight = *it;
@@ -1868,6 +1924,10 @@ namespace hpl {
 
 			cLightingLight light;
 			ConvertLightToLightingPacket(pLight, light);
+
+			if(std::find(mvLightingHandledPointLights.begin(), mvLightingHandledPointLights.end(), pLight) != mvLightingHandledPointLights.end())
+				light.mvParams[3] = 1.0f;	//Handled by the lighting layer direct shadow pass
+
 			apLighting->AddLight(light);
 		}
 	}
@@ -1921,8 +1981,15 @@ namespace hpl {
 		//Iterate all lights in render list
 		for(int i=0; i<mpCurrentRenderList->GetLightNum(); ++i)
 		{
-			cDeferredLight* pLightData = hplNew( cDeferredLight, () );
 			iLight* pLight = mpCurrentRenderList->GetLight(i);
+
+			//Point lights taken over by the lighting layer (ray traced shadows) are not rendered by
+			//the raster deferred light pass; reflections still use the unshadowed raster path.
+			if(mpCurrentSettings->mbIsReflection==false &&
+				std::find(mvLightingHandledPointLights.begin(), mvLightingHandledPointLights.end(), pLight) != mvLightingHandledPointLights.end())
+				continue;
+
+			cDeferredLight* pLightData = hplNew( cDeferredLight, () );
 			eLightType lightType = pLight->GetLightType();
 
 			pLightData->mpLight = pLight;

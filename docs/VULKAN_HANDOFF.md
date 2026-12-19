@@ -78,7 +78,11 @@ Build fixes made during this milestone:
   on the same scene and rays.
 - `VulkanGiTest`: PASS, 0 validation errors. Covers the M3a GI passes: probe update (software BVH
   and hardware ray query agree on a floor + point light scene, lit probes above the floor, dark
-  below) and the screen-space gather into an RGBA8 accumulation image.
+  below), dynamic geometry, the hardware-filtered probe textures, the half-res gather and bilateral
+  upsample.
+- `VulkanPointShadowTest`: PASS, 0 validation errors. Covers the ray traced point light direct
+  shadow pass: contribution added when visible, blocked with a dynamic occluder in the TLAS,
+  restored when removed.
 - `VulkanShaderTranslatorTest`: 114/127 compile (it still exits with 0, read the count). The 13 are preprocessor
   variants of game shaders that reference undeclared local variables. The test enables defines one at a
   time, so a variant that lacks a required base define (for example `deferred_light_frag.glsl`
@@ -130,8 +134,12 @@ two-instance TLAS (static custom index 0, dynamic 1), so moving objects occlude 
 both traversal paths. Probe SH data is also stored in four hardware-filtered RGBA16F 3D textures:
 the gather runs at reduced resolution (1/4 low, 1/2 medium, 1/1 high) using four trilinear
 texture fetches, then a depth-aware joint bilateral upsample adds the indirect result to the
-accumulation buffer. Gameplay lighting and the sanity system must stay untouched (see the lighting
-plan).
+accumulation buffer. Shadows: the original raster shadow maps stay for spot lights; the nearest
+point lights within 18 m with the default falloff and no gobo (candles/torches) are taken over from
+the raster deferred pass (max 8 per main view) and rendered with hardware ray traced shadows into
+the accumulation buffer; `PlayerDarknessAmbient` is excluded, and without hardware ray query those
+lights keep the original unshadowed rendering. Gameplay lighting and the sanity system must stay
+untouched (see the lighting plan).
 
 ## Known gaps and risks
 

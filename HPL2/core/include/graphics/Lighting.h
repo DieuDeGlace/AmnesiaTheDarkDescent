@@ -24,6 +24,7 @@ namespace hpl {
 
 	class iTexture;
 	class iFrameBuffer;
+	class iLight;
 
 	//-----------------------------------------
 
@@ -98,6 +99,17 @@ namespace hpl {
 		virtual ~iLighting(){}
 
 		virtual bool IsAvailable() = 0;
+
+		/**
+		 * True when point lights can be rendered with ray traced shadows by the lighting layer
+		 * (hardware ray query and the direct point shadow pass are available).
+		 */
+		virtual bool SupportsRayTracedPointLights() = 0;
+
+		/**
+		 * Falloff lookup texture (core_falloff_linear) used by the handled point lights.
+		 */
+		virtual void SetPointFalloffTexture(iTexture *apTexture) = 0;
 
 		/**
 		 * Start of a main-viewport frame. Clears the collected lights.
