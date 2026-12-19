@@ -130,6 +130,10 @@ namespace hpl {
 		 * A view of one mip level and layer (cube face or 3D slice) with no swizzle, for rendering into.
 		 */
 		VkImageView GetAttachmentView(int alMipLevel, int alLayer);
+		/**
+		 * The view of a render target to use in a compute shader, NULL if it is not 32 bit RGBA.
+		 */
+		static VkImageView GetStorageView(iTexture *apTexture);
 
 		void GetSamplerKey(cVulkanSamplerKey *apKey);
 		eVulkanSamplerType GetSamplerType();

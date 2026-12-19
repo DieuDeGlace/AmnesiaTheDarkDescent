@@ -573,6 +573,15 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	VkImageView cVulkanTexture::GetStorageView(iTexture *apTexture)
+	{
+		cVulkanTexture *pTexture = static_cast<cVulkanTexture*>(apTexture);
+		if(pTexture==NULL || pTexture->GetVulkanFormat() != VK_FORMAT_R8G8B8A8_UNORM) return VK_NULL_HANDLE;
+		return pTexture->GetAttachmentView(0,0);
+	}
+
+	//-----------------------------------------------------------------------
+
 	VkImageView cVulkanTexture::GetAttachmentView(int alMipLevel, int alLayer)
 	{
 		if(mvImages.empty()) return VK_NULL_HANDLE;

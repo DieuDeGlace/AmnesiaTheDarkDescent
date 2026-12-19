@@ -37,6 +37,7 @@ namespace hpl {
 	class iDepthStencilBuffer;
 	class iMutex;
 	class iLighting;
+	class iAmbientOcclusion;
 
 	//----------------------------------------
 		
@@ -85,6 +86,11 @@ namespace hpl {
 		 * Ray traced lighting, NULL if the backend has none.
 		 */
 		virtual iLighting* GetLighting(){ return NULL; }
+
+		/**
+		 * Ambient occlusion made by the backend, NULL if it has none.
+		 */
+		virtual iAmbientOcclusion* GetAmbientOcclusion(){ return NULL; }
 		
 		/**
 		 * Get Size of screen

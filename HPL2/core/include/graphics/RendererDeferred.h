@@ -42,6 +42,7 @@ namespace hpl {
 	class iTexture;
 	class iLight;
 	class iLighting;
+	class iAmbientOcclusion;
 	class cWorld;
 	class cSubMeshEntity;
 	
@@ -305,6 +306,8 @@ namespace hpl {
 		iTexture *mpShadowJitterTexture;
 		int mlShadowJitterSize;
 		int mlShadowJitterSamples;
+
+		iAmbientOcclusion *mpAmbientOcclusion;		//Used instead of the SSAO textures and programs if there is one
 
 		iTexture *mpLinearDepthTexture;
 		iTexture *mpSSAOTexture;

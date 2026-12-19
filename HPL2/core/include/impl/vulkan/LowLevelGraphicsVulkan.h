@@ -30,6 +30,7 @@
 #include "impl/vulkan/VulkanShaderTranslator.h"
 #include "impl/vulkan/VulkanShaderCompiler.h"
 #include "impl/vulkan/VulkanLighting.h"
+#include "impl/vulkan/VulkanAmbientOcclusion.h"
 
 #include <map>
 #include <vector>
@@ -219,6 +220,7 @@ namespace hpl {
 		int GetMultisampling(){ return 0;}
 
 		iLighting* GetLighting(){ return &mLighting; }
+		iAmbientOcclusion* GetAmbientOcclusion(){ return mbAmbientOcclusionReady ? &mAmbientOcclusion : NULL; }
 
 		cVector2f GetScreenSizeFloat();
 		const cVector2l& GetScreenSizeInt();
@@ -476,6 +478,8 @@ namespace hpl {
 		cVulkanShaderCompiler mShaderCompiler;
 		cVulkanVaryingRegistry mVaryingRegistry;
 		cVulkanLighting mLighting;
+		cVulkanAmbientOcclusion mAmbientOcclusion;
+		bool mbAmbientOcclusionReady;
 
 		//Ring buffer, one per frame in flight
 		VkBuffer mvRingBuffer[kVulkanMaxFramesInFlight];

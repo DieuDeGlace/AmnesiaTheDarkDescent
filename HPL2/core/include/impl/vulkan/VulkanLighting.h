@@ -32,7 +32,6 @@
 namespace hpl {
 
 	class cLowLevelGraphicsVulkan;
-	class cVulkanTexture;
 
 	//-----------------------------------------
 
@@ -43,18 +42,6 @@ namespace hpl {
 		eLightingPass_Shadows,			//Shadow rays and filtering
 		eLightingPass_Compose,			//Adds the result to the screen
 		eLightingPass_LastEnum,
-	};
-
-	//-----------------------------------------
-
-	class cVulkanLightingImage
-	{
-	public:
-		cVulkanLightingImage() : mImage(VK_NULL_HANDLE), mView(VK_NULL_HANDLE), mpAlloc(NULL) {}
-
-		VkImage mImage;
-		VkImageView mView;
-		void *mpAlloc;
 	};
 
 	//-----------------------------------------
@@ -112,18 +99,12 @@ namespace hpl {
 		 */
 		bool CreateProbeImages(VkCommandBuffer aCmd);
 		bool CreateShadowImages(VkCommandBuffer aCmd, int alWidth, int alHeight);
-		bool CreateImage(VkCommandBuffer aCmd, cVulkanLightingImage& aImage, int alWidth, int alHeight, int alDepth, VkFormat aFormat);
-		void DestroyImage(cVulkanLightingImage& aImage);
 
 		/**
 		 * Moves the grid to the camera and makes a list of the probes to update this frame.
 		 */
 		void UpdateProbeGrid(const float *apCameraPos);
 
-		/**
-		 * The view to use in a compute shader, NULL if the format is not supported.
-		 */
-		VkImageView GetStorageView(iTexture *apTexture);
 		bool SetFrameResources(	cVulkanComputeResources& aResources, const cLightingFrame& aFrame, iTexture *apGBufferTextures[4],
 								iTexture *apFalloffMap, iFrameBuffer *apAccumBuffer);
 		bool UploadFrameData(cVulkanComputeResources& aResources, const cLightingFrame& aFrame, bool abHasSpecularMap);
@@ -149,7 +130,7 @@ namespace hpl {
 
 		////////////////////////////
 		// Probe grid
-		cVulkanLightingImage mvProbeImages[4];
+		cVulkanComputeImage mvProbeImages[4];
 		VkSampler mProbeSampler;
 		int mvProbeBase[3];					//Cell of the first probe
 		bool mbResetProbes;
@@ -158,8 +139,8 @@ namespace hpl {
 
 		////////////////////////////
 		// Shadows, straight from the rays and filtered
-		cVulkanLightingImage mShadowImage;
-		cVulkanLightingImage mFilteredShadowImage;
+		cVulkanComputeImage mShadowImage;
+		cVulkanComputeImage mFilteredShadowImage;
 		int mlShadowWidth;
 		int mlShadowHeight;
 

@@ -76,6 +76,27 @@ moving objects and 8 shadow lights in 1920x1080. Radeon PRO W6600, CPU + GPU tim
 
 The GPU time of each pass is in `hpl.log` when a map is changed or the game ends.
 
+## Ambient occlusion
+
+On Vulkan the SSAO is made by `impl/vulkan/VulkanAmbientOcclusion` (`GetAmbientOcclusion()`, NULL on OpenGL, which still
+uses the shaders of the game). The options in the menu are the same: on/off, samples and resolution.
+
+It has the same curve and radius as the original, so the game is as dark as before. Ground truth occlusion (GTAO) was tried
+first, but the original also darkens open floors and ceilings at an angle, and without that they get about twice as bright.
+
+What is new: all pixels in a 4x4 block have different samples and are put together by a filter that knows depth and normal.
+This removes the grid pattern and the blur over edges. More samples now also make a difference; the original shader always
+reads the same part of its sample texture.
+
+`VulkanAmbientOcclusionTest [game folder] [image folder]` compares look and time with the original shaders. 1920x1080,
+Radeon PRO W6600:
+
+| Samples | Original, half | New, half | New, full |
+| --- | --- | --- | --- |
+| 4 | 0.13 ms | 0.13 ms | 0.35 ms |
+| 8 (default) | 0.15 ms | 0.15 ms | 0.42 ms |
+| 16 | 0.18 ms | 0.17 ms | 0.56 ms |
+| 32 | - | 0.21 ms | 0.85 ms |
 ## Tests
 
 - `VulkanRayTraceTest`: random rays against static triangles and moved, scaled and mirrored objects, compared with all

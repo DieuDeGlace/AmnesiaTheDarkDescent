@@ -50,6 +50,27 @@ namespace hpl {
 	//-----------------------------------------
 
 	/**
+	 * 2D or 3D image that only compute shaders use. Always in the general layout.
+	 */
+	class cVulkanComputeImage
+	{
+	public:
+		cVulkanComputeImage() : mImage(VK_NULL_HANDLE), mView(VK_NULL_HANDLE), mpAlloc(NULL) {}
+
+		bool Create(cVulkanDevice *apDevice, VkCommandBuffer aCmd, int alWidth, int alHeight, int alDepth, VkFormat aFormat);
+		/**
+		 * The GPU may still use it, it is deleted when that is done.
+		 */
+		void Destroy(cVulkanDevice *apDevice);
+
+		VkImage mImage;
+		VkImageView mView;
+		void *mpAlloc;
+	};
+
+	//-----------------------------------------
+
+	/**
 	 * What the bindings of a pass are set to. A pass only uses those it has, so several can share the same object.
 	 */
 	class cVulkanComputeResources
@@ -63,11 +84,17 @@ namespace hpl {
 		void SetBuffer(unsigned int alBinding, VkBuffer aBuffer, VkDeviceSize alOffset, VkDeviceSize alSize);
 		void SetImage(unsigned int alBinding, VkImageView aView, VkSampler aSampler=VK_NULL_HANDLE);
 		void SetAccelerationStructure(unsigned int alBinding, VkAccelerationStructureKHR aStructure);
+		/**
+		 * Push constants. The data is not copied and must be there until the last dispatch.
+		 */
+		void SetConstants(const void *apData, unsigned int alSize);
 
 	private:
 		VkDescriptorBufferInfo mvBuffers[klMaxBindings];
 		VkDescriptorImageInfo mvImages[klMaxBindings];
 		VkAccelerationStructureKHR mvStructures[klMaxBindings];
+		const void *mpConstants;
+		unsigned int mlConstantsSize;
 	};
 
 	//-----------------------------------------
@@ -107,7 +134,7 @@ namespace hpl {
 						unsigned int alGroupX, unsigned int alGroupY=1, unsigned int alGroupZ=1);
 
 		/**
-		 * Same as above with the bindings of the pipeline taken from the resources. There are no push constants.
+		 * Same as above with the bindings and push constants taken from the resources.
 		 */
 		bool Dispatch(	VkCommandBuffer aCmd, const cVulkanComputeResources& aResources,
 						unsigned int alGroupX, unsigned int alGroupY=1, unsigned int alGroupZ=1);

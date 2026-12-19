@@ -27,8 +27,6 @@
 #include "graphics/FrameBuffer.h"
 #include "system/LowLevelSystem.h"
 
-#include <vma/vk_mem_alloc.h>
-
 #include <math.h>
 #include <string.h>
 
@@ -237,9 +235,9 @@ namespace hpl {
 
 		mScene.Destroy();
 		DestroyPasses();
-		for(int i=0; i<4; ++i) DestroyImage(mvProbeImages[i]);
-		DestroyImage(mShadowImage);
-		DestroyImage(mFilteredShadowImage);
+		for(int i=0; i<4; ++i) mvProbeImages[i].Destroy(mpDevice);
+		mShadowImage.Destroy(mpDevice);
+		mFilteredShadowImage.Destroy(mpDevice);
 		mlShadowWidth = 0;
 		mlShadowHeight = 0;
 
@@ -272,7 +270,7 @@ namespace hpl {
 		//Images are created again when they are needed
 		if(bNewGrid)
 		{
-			for(int i=0; i<4; ++i) DestroyImage(mvProbeImages[i]);
+			for(int i=0; i<4; ++i) mvProbeImages[i].Destroy(mpDevice);
 			mbResetProbes = true;
 		}
 		//The static geometry is lost, so this must be done before it is set
@@ -483,7 +481,7 @@ namespace hpl {
 		const int *pDims = gvPresets[mSettings.mQuality].mvProbes;
 		for(int i=0; i<4; ++i)
 		{
-			if(CreateImage(aCmd, mvProbeImages[i], pDims[0], pDims[1], pDims[2], VK_FORMAT_R16G16B16A16_SFLOAT)==false) return false;
+			if(mvProbeImages[i].Create(mpDevice, aCmd, pDims[0], pDims[1], pDims[2], VK_FORMAT_R16G16B16A16_SFLOAT)==false) return false;
 		}
 		mbResetProbes = true;
 		return true;
@@ -493,70 +491,12 @@ namespace hpl {
 	{
 		if(mShadowImage.mImage && alWidth == mlShadowWidth && alHeight == mlShadowHeight) return true;
 
-		DestroyImage(mShadowImage);
-		DestroyImage(mFilteredShadowImage);
+		mShadowImage.Destroy(mpDevice);
+		mFilteredShadowImage.Destroy(mpDevice);
 		mlShadowWidth = alWidth;
 		mlShadowHeight = alHeight;
-		return	CreateImage(aCmd, mShadowImage, alWidth, alHeight, 1, VK_FORMAT_R32_UINT) &&
-				CreateImage(aCmd, mFilteredShadowImage, alWidth, alHeight, 1, VK_FORMAT_R32_UINT);
-	}
-
-	//-----------------------------------------------------------------------
-
-	bool cVulkanLighting::CreateImage(VkCommandBuffer aCmd, cVulkanLightingImage& aImage, int alWidth, int alHeight, int alDepth, VkFormat aFormat)
-	{
-		VkImageCreateInfo imageInfo = {};
-		imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-		imageInfo.imageType = alDepth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-		imageInfo.format = aFormat;
-		imageInfo.extent.width = (unsigned int)alWidth;
-		imageInfo.extent.height = (unsigned int)alHeight;
-		imageInfo.extent.depth = (unsigned int)alDepth;
-		imageInfo.mipLevels = 1;
-		imageInfo.arrayLayers = 1;
-		imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-		imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-		imageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-
-		VmaAllocationCreateInfo allocInfo = {};
-		allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-
-		VmaAllocation allocation = NULL;
-		VkResult result = vmaCreateImage(mpDevice->GetAllocator(), &imageInfo, &allocInfo, &aImage.mImage, &allocation, NULL);
-		if(result != VK_SUCCESS)
-		{
-			Error("Could not create a lighting image of size %dx%dx%d (error %d)\n", alWidth, alHeight, alDepth, result);
-			aImage = cVulkanLightingImage();
-			return false;
-		}
-		aImage.mpAlloc = allocation;
-
-		VkImageViewCreateInfo viewInfo = {};
-		viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-		viewInfo.image = aImage.mImage;
-		viewInfo.viewType = alDepth > 1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
-		viewInfo.format = aFormat;
-		viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		viewInfo.subresourceRange.levelCount = 1;
-		viewInfo.subresourceRange.layerCount = 1;
-		if(vkCreateImageView(mpDevice->GetDevice(), &viewInfo, NULL, &aImage.mView) != VK_SUCCESS)
-		{
-			aImage.mView = VK_NULL_HANDLE;
-			DestroyImage(aImage);
-			return false;
-		}
-
-		cVulkanDevice::TransitionImage(	aCmd, aImage.mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-										VK_PIPELINE_STAGE_2_NONE, 0,
-										VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
-		return true;
-	}
-
-	void cVulkanLighting::DestroyImage(cVulkanLightingImage& aImage)
-	{
-		mpDevice->DeferDelete(eVulkanDeferredType_ImageView, (unsigned long long)aImage.mView);
-		mpDevice->DeferDelete(eVulkanDeferredType_Image, (unsigned long long)aImage.mImage, aImage.mpAlloc);
-		aImage = cVulkanLightingImage();
+		return	mShadowImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R32_UINT) &&
+				mFilteredShadowImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R32_UINT);
 	}
 
 	//-----------------------------------------------------------------------
@@ -611,24 +551,17 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	VkImageView cVulkanLighting::GetStorageView(iTexture *apTexture)
-	{
-		cVulkanTexture *pTexture = static_cast<cVulkanTexture*>(apTexture);
-		if(pTexture==NULL || pTexture->GetVulkanFormat() != VK_FORMAT_R8G8B8A8_UNORM) return VK_NULL_HANDLE;
-		return pTexture->GetAttachmentView(0,0);
-	}
-
 	bool cVulkanLighting::SetFrameResources(cVulkanComputeResources& aResources, const cLightingFrame& aFrame, iTexture *apGBufferTextures[4],
 											iTexture *apFalloffMap, iFrameBuffer *apAccumBuffer)
 	{
 		////////////////////////////
 		// Screen
 		iFrameBufferAttachment *pAccumBuffer = apAccumBuffer->GetColorBuffer(0);
-		VkImageView diffuseView = GetStorageView(apGBufferTextures[0]);
-		VkImageView normalView = GetStorageView(apGBufferTextures[1]);
-		VkImageView depthView = GetStorageView(apGBufferTextures[2]);
-		VkImageView specularView = apGBufferTextures[3] ? GetStorageView(apGBufferTextures[3]) : diffuseView; //Not read if there is none
-		VkImageView accumView = pAccumBuffer ? GetStorageView(pAccumBuffer->ToTexture()) : VK_NULL_HANDLE;
+		VkImageView diffuseView = cVulkanTexture::GetStorageView(apGBufferTextures[0]);
+		VkImageView normalView = cVulkanTexture::GetStorageView(apGBufferTextures[1]);
+		VkImageView depthView = cVulkanTexture::GetStorageView(apGBufferTextures[2]);
+		VkImageView specularView = apGBufferTextures[3] ? cVulkanTexture::GetStorageView(apGBufferTextures[3]) : diffuseView; //Not read if there is none
+		VkImageView accumView = pAccumBuffer ? cVulkanTexture::GetStorageView(pAccumBuffer->ToTexture()) : VK_NULL_HANDLE;
 		if(!diffuseView || !normalView || !depthView || !specularView || !accumView)
 		{
 			if(mbFormatWarned==false) Warning("Ray traced lighting needs 32 bit RGBA for the G-buffer and accumulation buffer\n");

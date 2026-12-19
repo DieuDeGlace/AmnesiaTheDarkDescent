@@ -24,6 +24,8 @@
 
 #include "system/LowLevelSystem.h"
 
+#include <vma/vk_mem_alloc.h>
+
 #include <string.h>
 
 namespace hpl {
@@ -47,6 +49,8 @@ namespace hpl {
 		memset(mvBuffers, 0, sizeof(mvBuffers));
 		memset(mvImages, 0, sizeof(mvImages));
 		memset(mvStructures, 0, sizeof(mvStructures));
+		mpConstants = NULL;
+		mlConstantsSize = 0;
 	}
 
 	//-----------------------------------------------------------------------
@@ -74,6 +78,64 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	bool cVulkanComputeImage::Create(cVulkanDevice *apDevice, VkCommandBuffer aCmd, int alWidth, int alHeight, int alDepth, VkFormat aFormat)
+	{
+		VkImageCreateInfo imageInfo = {};
+		imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+		imageInfo.imageType = alDepth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+		imageInfo.format = aFormat;
+		imageInfo.extent.width = (unsigned int)alWidth;
+		imageInfo.extent.height = (unsigned int)alHeight;
+		imageInfo.extent.depth = (unsigned int)alDepth;
+		imageInfo.mipLevels = 1;
+		imageInfo.arrayLayers = 1;
+		imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+		imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+		imageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+
+		VmaAllocationCreateInfo allocInfo = {};
+		allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+
+		VmaAllocation allocation = NULL;
+		VkResult result = vmaCreateImage(apDevice->GetAllocator(), &imageInfo, &allocInfo, &mImage, &allocation, NULL);
+		if(result != VK_SUCCESS)
+		{
+			Error("Could not create a compute image of size %dx%dx%d (error %d)\n", alWidth, alHeight, alDepth, result);
+			*this = cVulkanComputeImage();
+			return false;
+		}
+		mpAlloc = allocation;
+
+		VkImageViewCreateInfo viewInfo = {};
+		viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		viewInfo.image = mImage;
+		viewInfo.viewType = alDepth > 1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
+		viewInfo.format = aFormat;
+		viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		viewInfo.subresourceRange.levelCount = 1;
+		viewInfo.subresourceRange.layerCount = 1;
+		if(vkCreateImageView(apDevice->GetDevice(), &viewInfo, NULL, &mView) != VK_SUCCESS)
+		{
+			mView = VK_NULL_HANDLE;
+			Destroy(apDevice);
+			return false;
+		}
+
+		cVulkanDevice::TransitionImage(	aCmd, mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+										VK_PIPELINE_STAGE_2_NONE, 0,
+										VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
+		return true;
+	}
+
+	void cVulkanComputeImage::Destroy(cVulkanDevice *apDevice)
+	{
+		apDevice->DeferDelete(eVulkanDeferredType_ImageView, (unsigned long long)mView);
+		apDevice->DeferDelete(eVulkanDeferredType_Image, (unsigned long long)mImage, mpAlloc);
+		*this = cVulkanComputeImage();
+	}
+
+	//-----------------------------------------------------------------------
+
 	void cVulkanComputeResources::SetBuffer(unsigned int alBinding, VkBuffer aBuffer, VkDeviceSize alOffset, VkDeviceSize alSize)
 	{
 		mvBuffers[alBinding].buffer = aBuffer;
@@ -91,6 +153,12 @@ namespace hpl {
 	void cVulkanComputeResources::SetAccelerationStructure(unsigned int alBinding, VkAccelerationStructureKHR aStructure)
 	{
 		mvStructures[alBinding] = aStructure;
+	}
+
+	void cVulkanComputeResources::SetConstants(const void *apData, unsigned int alSize)
+	{
+		mpConstants = apData;
+		mlConstantsSize = alSize;
 	}
 
 	//-----------------------------------------------------------------------
@@ -304,7 +372,7 @@ namespace hpl {
 				write.pNext = &structureWrite;
 			}
 		}
-		return Dispatch(aCmd, vWrites, (int)mvBindings.size(), NULL, 0, alGroupX, alGroupY, alGroupZ);
+		return Dispatch(aCmd, vWrites, (int)mvBindings.size(), aResources.mpConstants, aResources.mlConstantsSize, alGroupX, alGroupY, alGroupZ);
 	}
 
 	//-----------------------------------------------------------------------

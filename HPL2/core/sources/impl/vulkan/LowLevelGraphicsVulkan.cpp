@@ -221,6 +221,7 @@ namespace hpl {
 
 	cLowLevelGraphicsVulkan::cLowLevelGraphicsVulkan()
 	{
+		mbAmbientOcclusionReady = false;
 		mlBatchArraySize = 20000;
 		mlVertexCount = 0;
 		mlIndexCount = 0;
@@ -326,6 +327,7 @@ namespace hpl {
 			}
 
 			mLighting.Destroy();
+			mAmbientOcclusion.Destroy();
 
 			DestroyBackBuffer();
 			mSwapChain.Destroy();
@@ -528,6 +530,7 @@ namespace hpl {
 		CreateDummyTextures();
 
 		if(mLighting.Init(this, &mDevice)==false) Warning("Could not initialize ray traced lighting, only the normal lights are used\n");
+		mbAmbientOcclusionReady = mAmbientOcclusion.Init(this, &mDevice);
 
 		Log("  Vulkan device: %s\n", props.deviceName);
 		Log("  Vulkan API: %d.%d.%d, driver %u\n", VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),

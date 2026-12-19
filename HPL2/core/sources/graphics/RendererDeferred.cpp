@@ -35,6 +35,7 @@
 #include "graphics/MaterialType.h"
 #include "graphics/FrameBuffer.h"
 #include "graphics/Lighting.h"
+#include "graphics/AmbientOcclusion.h"
 #include "graphics/Mesh.h"
 #include "graphics/SubMesh.h"
 #include "graphics/ProgramComboManager.h"
@@ -202,6 +203,7 @@ namespace hpl {
 		mpCurrentLighting = NULL;
 		mpLightingFalloffMap = NULL;
 		mlLightingWorldId = 0;
+		mpAmbientOcclusion = NULL;
 		for(int type=0; type<2; ++type)
 		{
 			for(int i=0; i<4; ++i) mpGBufferTexture[type][i] = NULL;
@@ -540,7 +542,8 @@ namespace hpl {
 			mbSSAOLoaded = false;
 			Warning("System does not support float textures! SSAO is disabled.\n");
 		}
-		if(mbSSAOLoaded)
+		mpAmbientOcclusion = mbSSAOLoaded && mSSAOType == eDeferredSSAO_OnColorBuffer ? mpLowLevelGraphics->GetAmbientOcclusion() : NULL;
+		if(mbSSAOLoaded && mpAmbientOcclusion==NULL)
 		{
 			cVector2l vSSAOSize = mvScreenSize / mlSSAOBufferSizeDiv;
 			
@@ -748,7 +751,7 @@ namespace hpl {
 
 		/////////////////////////
 		//SSAO textures and programs
-		if(mbSSAOLoaded)
+		if(mbSSAOLoaded && mpAmbientOcclusion==NULL)
 		{
 			mpGraphics->DestroyTexture(mpLinearDepthTexture);
 			mpGraphics->DestroyTexture(mpSSAOTexture);
@@ -1120,6 +1123,23 @@ namespace hpl {
 		}
 
 		START_RENDER_PASS(SSAO);
+
+		//////////////////////////////
+		// Use the version of the backend if it has one
+		if(mpAmbientOcclusion)
+		{
+			cAmbientOcclusionSettings settings;
+			settings.mlSamples = mlSSAONumOfSamples;
+			settings.mlSizeDiv = mlSSAOBufferSizeDiv;
+			settings.mfRadiusMul = mfSSAOScatterLengthMul;
+			settings.mfRadiusMin = mfSSAOScatterLengthMin;
+			settings.mfRadiusMax = mfSSAOScatterLengthMax;
+			settings.mfDepthDiffMul = mfSSAODepthDiffMul;
+			mpAmbientOcclusion->Render(	settings, mpCurrentFrustum->GetProjectionMatrix(), mpCurrentFrustum->GetFarPlane(), mvRenderTargetSize,
+										GetBufferTexture(0), GetBufferTexture(1), GetBufferTexture(2));
+			END_RENDER_PASS();
+			return;
+		}
 
 		//////////////////////////////
 		// Set up variables
