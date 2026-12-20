@@ -87,6 +87,8 @@ namespace hpl {
 		eLightingBinding_Shadows,
 		eLightingBinding_FilteredShadows,
 		eLightingBinding_Falloff,
+		eLightingBinding_SmoothShadows,
+		eLightingBinding_ShadowEdges,
 	};
 
 	static VkDescriptorType GetBindingType(int alBinding)
@@ -239,6 +241,8 @@ namespace hpl {
 		for(int i=0; i<4; ++i) mvProbeImages[i].Destroy(mpDevice);
 		mShadowImage.Destroy(mpDevice);
 		mFilteredShadowImage.Destroy(mpDevice);
+		mSmoothShadowImage.Destroy(mpDevice);
+		mShadowEdgeImage.Destroy(mpDevice);
 		mlShadowWidth = 0;
 		mlShadowHeight = 0;
 
@@ -387,15 +391,17 @@ namespace hpl {
 			const unsigned int lGroupsX = GetGroupNum(mlShadowWidth);
 			const unsigned int lGroupsY = GetGroupNum(mlShadowHeight);
 			mShadowPass.Dispatch(cmd, resources, lGroupsX, lGroupsY);
+			cVulkanDevice::AddComputeBarrier(cmd);
+			mShadowFilterPass.Dispatch(cmd, resources, lGroupsX, lGroupsY);
 			if(mSettings.mShadowQuality != eShadowMapQuality_Low)
 			{
 				cVulkanDevice::AddComputeBarrier(cmd);
-				mShadowFilterPass.Dispatch(cmd, resources, lGroupsX, lGroupsY);
+				mShadowSmoothPass.Dispatch(cmd, resources, lGroupsX, lGroupsY);
 			}
 			else
 			{
-				//Hard shadows are used as they are
-				resources.SetImage(eLightingBinding_FilteredShadows, mShadowImage.mView);
+				//Hard shadows have no edges to smooth out
+				resources.SetImage(eLightingBinding_SmoothShadows, mFilteredShadowImage.mView);
 			}
 		}
 		cVulkanDevice::AddComputeBarrier(cmd);
@@ -441,7 +447,14 @@ namespace hpl {
 
 		const char *pFilterParts[] = { gpLightingCommon, gpLightingGBuffer, gpLightingShadowFilterPass };
 		const int vFilterBindings[] = {
-			eLightingBinding_Frame, eLightingBinding_Normal, eLightingBinding_Depth, eLightingBinding_Shadows, eLightingBinding_FilteredShadows
+			eLightingBinding_Frame, eLightingBinding_Normal, eLightingBinding_Depth, eLightingBinding_Shadows, eLightingBinding_FilteredShadows,
+			eLightingBinding_ShadowEdges
+		};
+
+		const char *pSmoothParts[] = { gpLightingCommon, gpLightingGBuffer, gpLightingShadowSmoothPass };
+		const int vSmoothBindings[] = {
+			eLightingBinding_Frame, eLightingBinding_Normal, eLightingBinding_Depth, eLightingBinding_FilteredShadows, eLightingBinding_SmoothShadows,
+			eLightingBinding_ShadowEdges
 		};
 
 		const char *pComposeParts[] = { gpLightingCommon, gpLightingGBuffer, gpLightingComposePass };
@@ -449,12 +462,13 @@ namespace hpl {
 			eLightingBinding_Frame, eLightingBinding_Lights,
 			eLightingBinding_ProbeTextures, eLightingBinding_ProbeTextures+1, eLightingBinding_ProbeTextures+2, eLightingBinding_ProbeTextures+3,
 			eLightingBinding_Diffuse, eLightingBinding_Normal, eLightingBinding_Depth, eLightingBinding_Specular, eLightingBinding_Accum,
-			eLightingBinding_FilteredShadows, eLightingBinding_Falloff
+			eLightingBinding_Falloff, eLightingBinding_SmoothShadows
 		};
 
 		return	CreatePass(mProbePass, "LightingProbes", pProbeParts, 3, vProbeBindings, 9) &&
 				CreatePass(mShadowPass, "LightingShadows", pShadowParts, 4, vShadowBindings, 7) &&
-				CreatePass(mShadowFilterPass, "LightingShadowFilter", pFilterParts, 3, vFilterBindings, 5) &&
+				CreatePass(mShadowFilterPass, "LightingShadowFilter", pFilterParts, 3, vFilterBindings, 6) &&
+				CreatePass(mShadowSmoothPass, "LightingShadowSmooth", pSmoothParts, 3, vSmoothBindings, 6) &&
 				CreatePass(mComposePass, "LightingCompose", pComposeParts, 3, vComposeBindings, 13);
 	}
 
@@ -479,6 +493,7 @@ namespace hpl {
 		mProbePass.Destroy();
 		mShadowPass.Destroy();
 		mShadowFilterPass.Destroy();
+		mShadowSmoothPass.Destroy();
 		mComposePass.Destroy();
 	}
 
@@ -503,10 +518,14 @@ namespace hpl {
 
 		mShadowImage.Destroy(mpDevice);
 		mFilteredShadowImage.Destroy(mpDevice);
+		mSmoothShadowImage.Destroy(mpDevice);
+		mShadowEdgeImage.Destroy(mpDevice);
 		mlShadowWidth = alWidth;
 		mlShadowHeight = alHeight;
 		return	mShadowImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R32G32_UINT) &&
-				mFilteredShadowImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R32G32_UINT);
+				mFilteredShadowImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R32G32B32A32_UINT) &&
+				mSmoothShadowImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R32G32B32A32_UINT) &&
+				mShadowEdgeImage.Create(mpDevice, aCmd, GetGroupNum(alWidth), GetGroupNum(alHeight), 1, VK_FORMAT_R32_UINT);
 	}
 
 	//-----------------------------------------------------------------------
@@ -585,6 +604,8 @@ namespace hpl {
 		aResources.SetImage(eLightingBinding_Accum, accumView);
 		aResources.SetImage(eLightingBinding_Shadows, mShadowImage.mView);
 		aResources.SetImage(eLightingBinding_FilteredShadows, mFilteredShadowImage.mView);
+		aResources.SetImage(eLightingBinding_SmoothShadows, mSmoothShadowImage.mView);
+		aResources.SetImage(eLightingBinding_ShadowEdges, mShadowEdgeImage.mView);
 
 		////////////////////////////
 		// Light

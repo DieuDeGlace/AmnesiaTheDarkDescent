@@ -128,6 +128,7 @@ namespace hpl {
 		cVulkanCompute mProbePass;
 		cVulkanCompute mShadowPass;
 		cVulkanCompute mShadowFilterPass;
+		cVulkanCompute mShadowSmoothPass;
 		cVulkanCompute mComposePass;
 
 		////////////////////////////
@@ -140,9 +141,11 @@ namespace hpl {
 		std::vector<int> mvProbeUpdates;	//4 for each: cell and if it is new
 
 		////////////////////////////
-		// Shadows, straight from the rays and filtered
+		// Shadows, straight from the rays, filtered and with smooth edges
 		cVulkanComputeImage mShadowImage;
 		cVulkanComputeImage mFilteredShadowImage;
+		cVulkanComputeImage mSmoothShadowImage;
+		cVulkanComputeImage mShadowEdgeImage;	//Where there are edges, one pixel for each 8x8
 		int mlShadowWidth;
 		int mlShadowHeight;
 

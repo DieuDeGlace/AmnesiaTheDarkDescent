@@ -38,7 +38,7 @@ Rays use the ray tracing hardware (`VK_KHR_ray_query`) if there is any, and a BV
    new. A fixed number of probes is updated per frame. Hits are lit by the lights in range. Light bounces once, and
    `kfBounceStrength` makes up for the rest with physical light.
 3. **Shadows.** One mask with 4 bits for each of up to 16 lights. Only pixels inside the radius of a light that face the light get rays.
-   The mask is then filtered along surfaces.
+   The mask is then filtered along surfaces, with 8 bits for each light.
 4. **Compose.** One pass over the screen adds the direct light of all flames and shadow lights, and the indirect light.
 
 The lights with shadows are the nearest 16 flames and point lights that use the default falloff and have no gobo. Shadows fade
@@ -54,8 +54,12 @@ player's side (`cLuxHandObject_LightSource::UpdateShadowSource`).
 
 Candles partly hide behind their own chandelier, so large parts of a room can be in a soft shadow, and there all pixels trace rays.
 High quality uses 2 rays and medium 1. A block that needs more than 64 rays only gets 1 for each pixel in high quality too, and
-   pixels with more than 4 lights only test half of them. Each pixel aims at another point on the light and the filter averages 16 of them. Compared to
-16 rays in real maps, the average error is below 0.4 of 255 for both.
+   pixels with more than 4 lights only test half of them. Each pixel aims at another point on the light. The 4x4 blocks use different points too,
+so 8x8 pixels have 64 (128 with 2 rays). With the same 16 points everywhere and 4 bits, wide shadow edges had visible steps.
+
+The first filter averages 4x4 pixels, the second 3x3 of those results with 4 pixels between them (weights 1 2 1), which counts all
+points the same. It must be the same size everywhere: keeping narrow edges sharper gives them a faint outline, and averaging less
+than 8x8 makes them jagged. Both filters cost about 0.5 ms more than the old one (shadows 2.6 to 3.1 ms on average in 25 views).
 
 Objects with an alpha texture are part of the geometry, but triangles that are mostly cut out are not (`GetOpaqueIndices`).
 About a fifth of all materials have one, also the chandeliers, where only the chain and the candle flames are cut out.
