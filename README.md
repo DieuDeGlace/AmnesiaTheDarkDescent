@@ -14,3 +14,5 @@ We encourage everyone to contribute code to this project, so just sign up for a 
 License Information
 -------------------
 All code is under the GPL Version 3 license. Read the LICENSE file for terms of use of the license.
+
+The anti-aliasing shaders in `HPL2/core/sources/impl/vulkan/VulkanAntiAliasing.cpp` are based on CMAA2, Copyright (c) 2018 Intel Corporation, under the Apache License 2.0 (`LICENSE-Apache-2.0.txt` in the same folder).

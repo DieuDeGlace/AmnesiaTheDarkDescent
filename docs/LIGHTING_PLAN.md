@@ -180,6 +180,21 @@ colors do not change: 0.1 -> 0.10, 0.2 -> 0.20, 0.3 -> 0.29, 0.5 -> 0.45, 0.7 ->
 It takes 0.02 ms at 1920x1080. `ToneMapping="false"` under `Graphics` in `main_settings.cfg` turns it off, then bright light is
 cut off at white like in the original. There is no menu option. Gameplay light levels do not use the picture, so sanity is not changed.
 
+## Anti-aliasing
+
+On Vulkan the edge smooth option uses CMAA2 by Intel (`impl/vulkan/VulkanAntiAliasing`, `GetAntiAliasing()`, NULL on OpenGL)
+instead of the original effect, which still is used on OpenGL. It runs on the whole scene right after the tone mapping, so also on
+translucent things, but not on the HUD and menus. Only the picture is needed: it finds the edges, looks for steps in long lines
+and mixes the pixels along the line. Flat areas and faint details are not touched, so the picture stays sharp.
+
+Colors are mixed as light (squared), and the edge threshold is that of the highest preset (0.05) since the game is dark.
+
+Measured at 1920x1080 on a Radeon PRO W6600: 0.05-0.09 ms for views without textures, 0.29 ms for a picture with strong details
+everywhere. `hpl.log` has the time in the game. 83-85% of the jaggedness is gone for lines that are nearly horizontal or vertical, 70%
+at 25 degrees and 40% at 45 degrees.
+
+It only knows the current frame, so thin things can still shimmer when the camera moves.
+
 ## Tests
 
 - `VulkanRayTraceTest`: random rays against static triangles and moved, scaled and mirrored objects, compared with all
@@ -188,6 +203,8 @@ cut off at white like in the original. There is no menu option. Gameplay light l
   edges), color bleeding, stability, light leaks, the quality levels, and that hardware and software look the same. Also
   physical light, a chandelier in a room (look at the pictures), and the color and alpha of compressed textures.
 - `VulkanToneMappingTest`: dark colors stay the same, bright ones are not cut off, and blending to the float buffer.
+- `VulkanAntiAliasingTest [picture] [result]`: edges in all directions get closer to the perfect edge, straight edges and faint
+  details do not change, and too many edges are harmless. With a raw 1920x1080 RGBA picture it smooths and times that one.
 
 The first two run in hardware and software, all with validation on.
 

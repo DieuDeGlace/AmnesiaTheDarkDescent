@@ -39,6 +39,7 @@ namespace hpl {
 	class iLighting;
 	class iAmbientOcclusion;
 	class iToneMapping;
+	class iAntiAliasing;
 
 	//----------------------------------------
 		
@@ -97,6 +98,11 @@ namespace hpl {
 		 * Tone mapping, NULL if the backend has none. The scene is drawn to a float texture if there is one.
 		 */
 		virtual iToneMapping* GetToneMapping(){ return NULL; }
+
+		/**
+		 * Anti aliasing made by the backend, NULL if it has none. Then the original edge smooth is used.
+		 */
+		virtual iAntiAliasing* GetAntiAliasing(){ return NULL; }
 		
 		/**
 		 * Get Size of screen

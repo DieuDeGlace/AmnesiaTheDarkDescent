@@ -327,6 +327,42 @@ namespace hpl {
 									const void *apPushConstants, unsigned int alPushSize,
 									unsigned int alGroupX, unsigned int alGroupY, unsigned int alGroupZ)
 	{
+		if(Bind(aCmd, apWrites, alWriteCount, apPushConstants, alPushSize)==false) return false;
+		vkCmdDispatch(aCmd, alGroupX, alGroupY, alGroupZ);
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanCompute::Dispatch(	VkCommandBuffer aCmd, const cVulkanComputeResources& aResources,
+									unsigned int alGroupX, unsigned int alGroupY, unsigned int alGroupZ)
+	{
+		if(Bind(aCmd, aResources)==false) return false;
+		vkCmdDispatch(aCmd, alGroupX, alGroupY, alGroupZ);
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanCompute::DispatchIndirect(	VkCommandBuffer aCmd, const cVulkanComputeResources& aResources,
+											VkBuffer aBuffer, VkDeviceSize alOffset)
+	{
+		if(Bind(aCmd, aResources)==false) return false;
+		vkCmdDispatchIndirect(aCmd, aBuffer, alOffset);
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// PRIVATE METHODS
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanCompute::Bind(	VkCommandBuffer aCmd, const VkWriteDescriptorSet *apWrites, int alWriteCount,
+								const void *apPushConstants, unsigned int alPushSize)
+	{
 		if(mbCreated==false || mpDevice==NULL) return false;
 		if(mlPushConstantSize > 0 && alPushSize > mlPushConstantSize) return false;
 
@@ -343,14 +379,12 @@ namespace hpl {
 		{
 			vkCmdPushConstants(aCmd, mPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, alPushSize, apPushConstants);
 		}
-		vkCmdDispatch(aCmd, alGroupX, alGroupY, alGroupZ);
 		return true;
 	}
 
 	//-----------------------------------------------------------------------
 
-	bool cVulkanCompute::Dispatch(	VkCommandBuffer aCmd, const cVulkanComputeResources& aResources,
-									unsigned int alGroupX, unsigned int alGroupY, unsigned int alGroupZ)
+	bool cVulkanCompute::Bind(VkCommandBuffer aCmd, const cVulkanComputeResources& aResources)
 	{
 		VkWriteDescriptorSet vWrites[cVulkanComputeResources::klMaxBindings] = {};
 		VkWriteDescriptorSetAccelerationStructureKHR structureWrite = {};
@@ -372,7 +406,7 @@ namespace hpl {
 				write.pNext = &structureWrite;
 			}
 		}
-		return Dispatch(aCmd, vWrites, (int)mvBindings.size(), aResources.mpConstants, aResources.mlConstantsSize, alGroupX, alGroupY, alGroupZ);
+		return Bind(aCmd, vWrites, (int)mvBindings.size(), aResources.mpConstants, aResources.mlConstantsSize);
 	}
 
 	//-----------------------------------------------------------------------

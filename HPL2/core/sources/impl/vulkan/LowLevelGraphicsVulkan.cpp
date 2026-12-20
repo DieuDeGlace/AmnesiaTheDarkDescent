@@ -222,6 +222,7 @@ namespace hpl {
 	cLowLevelGraphicsVulkan::cLowLevelGraphicsVulkan()
 	{
 		mbAmbientOcclusionReady = false;
+		mbAntiAliasingReady = false;
 		mlBatchArraySize = 20000;
 		mlVertexCount = 0;
 		mlIndexCount = 0;
@@ -342,7 +343,8 @@ namespace hpl {
 
 			mLighting.Destroy();
 			mAmbientOcclusion.Destroy();
-		mToneMapping.Destroy();
+			mToneMapping.Destroy();
+			mAntiAliasing.Destroy();
 
 			DestroyBackBuffer();
 			mSwapChain.Destroy();
@@ -551,6 +553,7 @@ namespace hpl {
 		if(mLighting.Init(this, &mDevice)==false) Warning("Could not initialize ray traced lighting, only the normal lights are used\n");
 		mbAmbientOcclusionReady = mAmbientOcclusion.Init(this, &mDevice);
 		if(mToneMapping.Init(this, &mDevice)==false) Warning("Vulkan: could not create tone mapping, bright light is cut off\n");
+		mbAntiAliasingReady = mAntiAliasing.Init(this, &mDevice);
 
 		Log("  Vulkan device: %s\n", props.deviceName);
 		Log("  Vulkan API: %d.%d.%d, driver %u\n", VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
@@ -1561,6 +1564,8 @@ namespace hpl {
 
 		VkCommandBuffer cmd = GetCommandBuffer();
 		EndRendering();
+		WriteFrameTimer(eVulkanFrameTimer_AntiAliasingStart);	//Only written if it was not used in this frame
+		WriteFrameTimer(eVulkanFrameTimer_AntiAliasingEnd);
 		WriteFrameTimer(eVulkanFrameTimer_End);
 
 		if(mSurface)
@@ -3100,8 +3105,9 @@ namespace hpl {
 		if(mlGpuTimedFrames > 0)
 		{
 			const double fMul = 1.0 / (double)mlGpuTimedFrames;
-			Log("  GPU: before lighting %.2f ms, lighting %.2f ms, after lighting %.2f ms\n", mvTotalGpuTimes[eVulkanFrameTimer_LightingStart] * fMul,
-				mvTotalGpuTimes[eVulkanFrameTimer_LightingEnd] * fMul, mvTotalGpuTimes[eVulkanFrameTimer_End] * fMul);
+			Log("  GPU: before lighting %.2f ms, lighting %.2f ms, after lighting %.2f ms, anti aliasing %.2f ms\n", mvTotalGpuTimes[eVulkanFrameTimer_LightingStart] * fMul,
+				mvTotalGpuTimes[eVulkanFrameTimer_LightingEnd] * fMul, (mvTotalGpuTimes[eVulkanFrameTimer_AntiAliasingStart] + mvTotalGpuTimes[eVulkanFrameTimer_End]) * fMul,
+				mvTotalGpuTimes[eVulkanFrameTimer_AntiAliasingEnd] * fMul);
 		}
 
 		for(int i=0; i<eVulkanFrameWait_LastEnum; ++i) mvTotalCpuTimes[i] = 0;

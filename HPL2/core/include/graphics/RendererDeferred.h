@@ -237,6 +237,7 @@ namespace hpl {
 		void RenderLighting();
 
 		void RenderToneMapping();
+		void RenderAntiAliasing();
 
 		iLighting *mpCurrentLighting;				//NULL if not used in this rendering
 		iTexture *mpLightingFalloffMap;

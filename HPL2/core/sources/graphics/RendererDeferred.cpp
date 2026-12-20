@@ -37,6 +37,7 @@
 #include "graphics/Lighting.h"
 #include "graphics/AmbientOcclusion.h"
 #include "graphics/ToneMapping.h"
+#include "graphics/AntiAliasing.h"
 #include "graphics/Mesh.h"
 #include "graphics/SubMesh.h"
 #include "graphics/ProgramComboManager.h"
@@ -623,6 +624,7 @@ namespace hpl {
 
 		////////////////////////////////////
 		//Create Smooth Edge and textures
+		if(mpLowLevelGraphics->GetAntiAliasing()) mbEdgeSmoothLoaded = false;	//That is used instead
 		if(mbEdgeSmoothLoaded && mpLowLevelGraphics->GetCaps(eGraphicCaps_TextureFloat)==0)
 		{
 			mbEdgeSmoothLoaded = false;
@@ -963,6 +965,7 @@ namespace hpl {
 		RunCallback(eRendererMessage_PostTranslucent);
 
 		RenderToneMapping();
+		RenderAntiAliasing();
 
 		if(mbOcclusionTestLargeLights)
 			RetrieveAllLightOcclusionPair(false); //false = we do not stop and wait.
@@ -2141,6 +2144,20 @@ namespace hpl {
 		START_RENDER_PASS(ToneMapping);
 
 		pToneMapping->Render(mvRenderTargetSize, mpAccumBufferTexture);
+
+		END_RENDER_PASS();
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::RenderAntiAliasing()
+	{
+		iAntiAliasing *pAntiAliasing = mpLowLevelGraphics->GetAntiAliasing();
+		if(pAntiAliasing==NULL || mpCurrentSettings->mbUseEdgeSmooth==false || mpCurrentSettings->mbIsReflection) return;
+
+		START_RENDER_PASS(AntiAliasing);
+
+		pAntiAliasing->Render(mvRenderTargetSize, mpAccumBufferTexture);
 
 		END_RENDER_PASS();
 	}

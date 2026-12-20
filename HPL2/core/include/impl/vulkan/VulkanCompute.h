@@ -139,7 +139,17 @@ namespace hpl {
 		bool Dispatch(	VkCommandBuffer aCmd, const cVulkanComputeResources& aResources,
 						unsigned int alGroupX, unsigned int alGroupY=1, unsigned int alGroupZ=1);
 
+		/**
+		 * The number of groups is read from the buffer when the GPU gets there, as three unsigned ints.
+		 */
+		bool DispatchIndirect(	VkCommandBuffer aCmd, const cVulkanComputeResources& aResources,
+								VkBuffer aBuffer, VkDeviceSize alOffset);
+
 	private:
+		bool Bind(	VkCommandBuffer aCmd, const VkWriteDescriptorSet *apWrites, int alWriteCount,
+					const void *apPushConstants, unsigned int alPushSize);
+		bool Bind(VkCommandBuffer aCmd, const cVulkanComputeResources& aResources);
+
 		cVulkanDevice *mpDevice;
 		VkDescriptorSetLayout mDescriptorSetLayout;
 		VkPipelineLayout mPipelineLayout;

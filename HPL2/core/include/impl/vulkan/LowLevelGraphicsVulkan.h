@@ -32,6 +32,7 @@
 #include "impl/vulkan/VulkanLighting.h"
 #include "impl/vulkan/VulkanAmbientOcclusion.h"
 #include "impl/vulkan/VulkanToneMapping.h"
+#include "impl/vulkan/VulkanAntiAliasing.h"
 
 #include <map>
 #include <vector>
@@ -187,6 +188,8 @@ namespace hpl {
 		eVulkanFrameTimer_Start,
 		eVulkanFrameTimer_LightingStart,
 		eVulkanFrameTimer_LightingEnd,
+		eVulkanFrameTimer_AntiAliasingStart,
+		eVulkanFrameTimer_AntiAliasingEnd,
 		eVulkanFrameTimer_End,
 		eVulkanFrameTimer_LastEnum
 	};
@@ -244,6 +247,7 @@ namespace hpl {
 		iLighting* GetLighting(){ return &mLighting; }
 		iAmbientOcclusion* GetAmbientOcclusion(){ return mbAmbientOcclusionReady ? &mAmbientOcclusion : NULL; }
 		iToneMapping* GetToneMapping(){ return &mToneMapping; }
+		iAntiAliasing* GetAntiAliasing(){ return mbAntiAliasingReady ? &mAntiAliasing : NULL; }
 
 		cVector2f GetScreenSizeFloat();
 		const cVector2l& GetScreenSizeInt();
@@ -518,6 +522,8 @@ namespace hpl {
 		cVulkanAmbientOcclusion mAmbientOcclusion;
 		bool mbAmbientOcclusionReady;
 		cVulkanToneMapping mToneMapping;
+		cVulkanAntiAliasing mAntiAliasing;
+		bool mbAntiAliasingReady;
 
 		//Ring buffer, one per frame in flight
 		VkBuffer mvRingBuffer[kVulkanMaxFramesInFlight];
