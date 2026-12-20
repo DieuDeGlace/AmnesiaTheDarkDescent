@@ -1691,6 +1691,8 @@ namespace hpl {
 	static const float gfLightingFlameRadiusMul = 1.6f;
 	//Physical light: how much is left of the lights that only are there to fake indirect light.
 	static const float gfLightingFillLightMul = 0.35f;
+	static const float gfLightingFillLightMaxSpecular = 0.25f;
+	static const float gfLightingFillLightMaxCosHalfFOV = 0.54f;	//A bit less than 120 degrees
 	static const float gfLightingBoxLightMul = 0.5f;
 
 	class cLightingShadowCandidate
@@ -1717,12 +1719,16 @@ namespace hpl {
 	//-----------------------------------------------------------------------
 
 	/**
-	 * Most point lights in the maps are not at any lamp. They have no specular and no shadows, and only fake the indirect light.
+	 * Most point lights in the maps are not at any lamp. They have little specular and no shadows, and only fake the indirect light.
+	 * Some maps have very wide spot lights for the same thing. Windows and holes have a gobo or a narrow light.
 	 */
 	static bool IsFillLight(iLight *apLight)
 	{
-		return	apLight->GetLightType() == eLightType_Point && apLight->GetDiffuseColor().a <= 0.01f && apLight->GetCastShadows()==false &&
-				apLight->GetGoboTexture()==NULL && apLight->GetFlickerActive()==false && apLight->GetFlameNum()==0;
+		if(apLight->GetGoboTexture()) return false;
+		if(apLight->GetLightType() == eLightType_Spot) return static_cast<cLightSpot*>(apLight)->GetCosHalfFOV() <= gfLightingFillLightMaxCosHalfFOV;
+
+		return	apLight->GetLightType() == eLightType_Point && apLight->GetDiffuseColor().a <= gfLightingFillLightMaxSpecular &&
+				apLight->GetCastShadows()==false && apLight->GetFlickerActive()==false && apLight->GetFlameNum()==0;
 	}
 
 	/**

@@ -69,9 +69,11 @@ of that still look like the original. So the picture (and only that) is lit in a
 - The light of a lamp is drawn from its flames, with inverse square falloff (`iLight::SetFlames`, `GetLightingFlame`).
   Chandeliers have 4 lights. All flames together are as bright as the original light halfway out to its radius.
 - Lights are added up in linear space.
-- Fill lights (point lights without specular, shadows, gobo, flicker and flames) are drawn at 35%, and box lights at 50%.
+- Fill lights are drawn at 35%, and box lights at 50%. Fill lights are point lights with little or no specular and without shadows,
+  gobo, flicker and flames, and spot lights of about 120 degrees or more without a gobo. The original maps have 1 such spot light,
+  the Remastered mod 162.
   What a script adds on top of the color in the map is not toned down, so lightning is as bright as before.
-- Spot lights, lights with a gobo (the lantern) and lights without flames look like before.
+- Other spot lights, lights with a gobo (the lantern) and lights without flames look like before.
 
 `PhysicalLight="false"` under `Graphics` in `main_settings.cfg` turns it off.
 
