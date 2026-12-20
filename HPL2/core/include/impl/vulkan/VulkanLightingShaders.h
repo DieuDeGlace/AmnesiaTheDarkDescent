@@ -562,6 +562,9 @@ layout(binding = 18, rg32ui) writeonly uniform uimage2D gShadowMap;
 const int kMaxLights = 16;
 const uint kMinTests = 4u;		//Fewer pixels than this say too little about the others
 const uint kGroupSize = 64u;
+const uint kFewTests = 1u << 16;
+const int kManyLights = 4;		//Pixels with more lights than this only test half of them
+const uint kMaxRays = 64u;		//With more than this in the workgroup the pixels get one ray for each light
 
 shared uint glLit;				//One bit for each light that at least one test ray has reached
 shared uint glBlocked;			//The same for rays that were blocked
@@ -571,7 +574,7 @@ shared vec3 gvPos[kGroupSize];
 shared vec3 gvRayPos[kGroupSize];
 shared uint gvVisible0[kGroupSize];
 shared uint gvVisible1[kGroupSize];
-shared uint gvItems[kGroupSize * kMaxLights];	//Pixel * 16 + light
+shared uint gvItems[kGroupSize * kMaxLights];	//Pixel * 16 + light, and kFewTests
 shared uint glTestNum;
 shared uint glItemNum;
 
@@ -629,10 +632,10 @@ void main()
 {
 	if(gl_LocalInvocationIndex == 0u)
 	{
-		glLit = 0u;
-		glBlocked = 0u;
 		glTestNum = 0u;
 		glItemNum = 0u;
+		glLit = 0u;
+		glBlocked = 0u;
 		for(int i = 0; i < kMaxLights; ++i) gvTests[i] = 0u;
 	}
 	barrier();
@@ -666,23 +669,36 @@ void main()
 	// Test rays. The 16 pixels use points all over the light. In low resolution they are too far apart.
 	if(gFrame.vScreen.z <= 2 && IsTestPixel(vPixel))
 	{
-		for(uint lLeft = lUsed; lLeft != 0u; lLeft &= lLeft - 1u) gvItems[atomicAdd(glTestNum, 1u)] = lIndex * 16u + uint(findLSB(lLeft));
+		const bool bMany = bitCount(lUsed) > kManyLights;
+		for(uint lLeft = lUsed; lLeft != 0u; lLeft &= lLeft - 1u)
+		{
+			int lLight = findLSB(lLeft);
+			if(bMany && (((vPixel.x >> 1) + (vPixel.y >> 1) + lLight) & 1) != 0) continue;
+			gvItems[atomicAdd(glTestNum, 1u)] = lIndex * 16u + uint(lLight) + (bMany ? kFewTests : 0u);
+		}
 	}
 	barrier();
 
 	for(uint i = lIndex; i < glTestNum; i += kGroupSize)
 	{
-		uint lPixel = gvItems[i] >> 4;
+		uint lPixel = (gvItems[i] >> 4) & 63u;
 		int lLight = int(gvItems[i] & 15u);
 		int lSample = GetPattern(ivec2(lPixel & 7u, lPixel >> 3) >> 1);
-		if(TraceLight(lLight, gvPos[lPixel], gvRayPos[lPixel], lSample, 16))	atomicOr(glLit, 1u << lLight);
-		else																	atomicOr(glBlocked, 1u << lLight);
+		int lSampleNum = 16;
+		if((gvItems[i] & kFewTests) != 0u)
+		{
+			//Either the first 8 or the last 8 are left. These are spread over the entire light.
+			lSample &= 7;
+			lSampleNum = 8;
+		}
+		if(TraceLight(lLight, gvPos[lPixel], gvRayPos[lPixel], lSample, lSampleNum))	atomicOr(glLit, 1u << lLight);
+		else																			atomicOr(glBlocked, 1u << lLight);
 		atomicAdd(gvTests[lLight], 1u);
 	}
 	barrier();
 
 	////////////////////////////
-	// All rays, for the lights where the test rays do not agree
+	// All rays, for the lights where the test rays do not agree.
 	for(uint lLeft = lUsed; lLeft != 0u; lLeft &= lLeft - 1u)
 	{
 		int lLight = findLSB(lLeft);
@@ -701,7 +717,7 @@ void main()
 	}
 	barrier();
 
-	const int lRays = gFrame.vScreen.w;
+	const int lRays = glItemNum * uint(gFrame.vScreen.w) > kMaxRays ? 1 : gFrame.vScreen.w;
 	for(uint i = lIndex; i < glItemNum; i += kGroupSize)
 	{
 		uint lPixel = gvItems[i] >> 4;

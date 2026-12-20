@@ -53,7 +53,8 @@ part, the light itself is about 10 cm next to it. When the hands go through a wa
 player's side (`cLuxHandObject_LightSource::UpdateShadowSource`).
 
 Candles partly hide behind their own chandelier, so large parts of a room can be in a soft shadow, and there all pixels trace rays.
-High quality uses 2 rays and medium 1. Each pixel aims at another point on the light and the filter averages 16 of them. Compared to
+High quality uses 2 rays and medium 1. A block that needs more than 64 rays only gets 1 for each pixel in high quality too, and
+   pixels with more than 4 lights only test half of them. Each pixel aims at another point on the light and the filter averages 16 of them. Compared to
 16 rays in real maps, the average error is below 0.4 of 255 for both.
 
 Objects with an alpha texture are part of the geometry, but triangles that are mostly cut out are not (`GetOpaqueIndices`).
@@ -82,7 +83,7 @@ Options menu, Graphics, Advanced. Applied without a restart.
 | --- | --- | --- |
 | Lighting | `LightingQuality` 0-3 | Off / Low / Medium / High. Size of the grid, rays per probe and probes per frame. Off is the original look. |
 | Shadows | `ShadowsActive` | Also turns ray traced shadows on and off. |
-| Shadow quality | `ShadowQuality` 0-2 | Hard / soft / soft with 2 rays. Spot light shadow maps as before (those need a restart). |
+| Shadow quality | `ShadowQuality` 0-2 | Hard / soft / soft with up to 2 rays. Spot light shadow maps as before (those need a restart). |
 | Shadow resolution | `ShadowResolution` 0-2 | Mask in 1/4, 1/2 or full resolution. Spot light shadow maps as before (those need a restart). |
 
 The language files of the game have no text for "Lighting", so the English text in `LuxMainMenu_Options.cpp` is used. Add
@@ -105,6 +106,7 @@ moving objects in 1920x1080. The last argument is for physical light (16 shadow 
 
 The geometry and lights of four real maps (24 views, the 8th argument loads a scene from a file): shadows take 2.9 ms on average and
 9.2 ms at most, in the middle of the rainy hall with its many chandeliers. The test hall has much less soft shadow than that.
+In 25 views of maps with more and larger lights, the ray limit took the shadows from 3.4 to 2.6 ms on average, and from 10 to 7 ms at most.
 
 Older numbers without physical light and with 8 shadow lights, CPU + GPU time per frame:
 
