@@ -124,6 +124,8 @@ void cLuxHandObject_LightSource::Update(float afTimeStep)
 		UpdateSwayPhysics(afTimeStep);	
 	}
 
+	UpdateShadowSource();
+
 	///////////////////
 	// Fade out
 	if(mpHands->GetState() == eLuxHandsState_Holster)
@@ -297,6 +299,39 @@ void cLuxHandObject_LightSource::UpdateSwayPhysics(float afTimeStep)
 		pSubEnt->SetMatrix(cMath::MatrixMul(mtxSway, mvDefaultSubMeshMatrix[i]) );
 	}
 	mpMeshEntity->SetMatrix(m_mtxOffset);
+}
+
+//-----------------------------------------------------------------------
+
+/**
+ * The hands go through walls when the player is close to them. Keeps the point that shadows are cast from on the side of the player,
+ * or else the lantern would light up the other side. The light itself is not changed.
+ */
+void cLuxHandObject_LightSource::UpdateShadowSource()
+{
+	const float fWallDistance = 0.1f;
+	const float fClearance = 0.15f;	//Same as the default of iLight
+
+	const cVector3f vStart = gpBase->mpPlayer->GetCamera()->GetPosition();
+	for(size_t i=0; i<mvLights.size(); ++i)
+	{
+		const cVector3f vLightPos = mvLights[i]->GetWorldPosition();
+		cVector3f vDir = vLightPos - vStart;
+		const float fLength = vDir.Length();
+		if(fLength < 0.001f) continue;
+		vDir = vDir / fLength;
+
+		float fDist = 0;
+		cVector3f vSource = vLightPos;
+		if(gpBase->mpMapHelper->GetClosestCharCollider(vStart, vDir, fLength + fWallDistance, &fDist, NULL, NULL))
+		{
+			vSource = vStart + vDir * cMath::Max(fDist - fWallDistance, 0.0f);
+		}
+
+		//Nothing within the clearance casts shadows, so it must not reach the wall
+		cMatrixf mtxToLight = cMath::MatrixInverse(mvLights[i]->GetWorldMatrix());
+		mvLights[i]->SetShadowSource(cMath::MatrixMul(mtxToLight, vSource), vSource == vLightPos ? fClearance : fWallDistance*0.5f, 0);
+	}
 }
 
 //-----------------------------------------------------------------------

@@ -47,6 +47,7 @@ public:
 
 private:
 	void UpdateSwayPhysics(float afTimeStep);
+	void UpdateShadowSource();
 
 	float mfFadeInSpeed;
 	float mfFadeOutSpeed;

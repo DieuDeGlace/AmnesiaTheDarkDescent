@@ -1906,7 +1906,9 @@ namespace hpl {
 			const cMatrixf& mtxWorld = pMtx ? *pMtx : cMatrixf::Identity;
 
 			cLightingTriangle tri;
-			tri.mbCastShadows = pObject->GetRenderFlagBit(eRenderableFlag_ShadowCaster);
+			//Many walls and floors do not have the shadow caster flag because the original only had a few lights with shadows.
+			//Here light would shine right through them.
+			tri.mbCastShadows = true;
 			memcpy(tri.mvAlbedo, mesh.mvAlbedo, sizeof(tri.mvAlbedo));
 			for(int i=0; i+2 < mesh.mlIndexNum; i+=3)
 			{

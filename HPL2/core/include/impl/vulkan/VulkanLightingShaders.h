@@ -548,11 +548,32 @@ void main()
 	//-----------------------------------------
 
 	//Traces shadow rays to each shadow light. 4 bits for each light with how much of it is seen, 8 lights in each channel.
+	//
+	//Most of the screen is either fully lit or fully in shadow. So a fourth of the pixels in a workgroup trace one ray to each light
+	//first, and when all of them agree the other pixels get the same result. Only the edges of shadows need all rays.
+	//
+	//The rays are put in a list that the entire workgroup shares. If each pixel traced its own, most of the GPU would wait for a few.
 	static const char *gpLightingShadowPass =
 R"GLSL(
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(binding = 18, rg32ui) writeonly uniform uimage2D gShadowMap;
+
+const int kMaxLights = 16;
+const uint kMinTests = 4u;		//Fewer pixels than this say too little about the others
+const uint kGroupSize = 64u;
+
+shared uint glLit;				//One bit for each light that at least one test ray has reached
+shared uint glBlocked;			//The same for rays that were blocked
+shared uint gvTests[kMaxLights];
+
+shared vec3 gvPos[kGroupSize];
+shared vec3 gvRayPos[kGroupSize];
+shared uint gvVisible0[kGroupSize];
+shared uint gvVisible1[kGroupSize];
+shared uint gvItems[kGroupSize * kMaxLights];	//Pixel * 16 + light
+shared uint glTestNum;
+shared uint glItemNum;
 
 //Spreads the 16 patterns so that any 4x4 pixels have one of each
 int GetPattern(ivec2 avPixel)
@@ -561,55 +582,131 @@ int GetPattern(ivec2 avPixel)
 	return vPattern[(avPixel.y & 3) * 4 + (avPixel.x & 3)];
 }
 
+//One pixel in each 2x2, placed so that all rows and columns have some. A thin shadow can not hide between them.
+bool IsTestPixel(ivec2 avPixel)
+{
+	return (avPixel.x & 1) == ((avPixel.y >> 1) & 1) && (avPixel.y & 1) == ((avPixel.x >> 1) & 1);
+}
+
+//If the light reaches a position, and is strong enough for anyone to see the shadow
+bool IsLightUsed(int alLight, vec3 avPos, vec3 avNormal)
+{
+	vec4 vPosRadius = gvLights[alLight].vPosRadius;
+	vec3 vToLight = vPosRadius.xyz - avPos;
+	float fDistSqr = dot(vToLight, vToLight);
+	if(fDistSqr >= vPosRadius.w * vPosRadius.w || dot(vToLight, avNormal) <= 0.0) return false;
+
+	vec4 vDiffuse = gvLights[alLight].vDiffuse;
+	vec4 vParams = gvLights[alLight].vParams;
+	if(int(vParams.y) == kLightType_Flame) return vParams.z * GetFlameShadowStrength(vDiffuse.rgb * GetFlameFalloff(fDistSqr, vPosRadius.w)) > 0.0;
+
+	float fStrongest = max(max(vDiffuse.r, vDiffuse.g), max(vDiffuse.b, vDiffuse.a));
+	return fStrongest * vParams.z * (1.0 - fDistSqr / (vPosRadius.w * vPosRadius.w)) >= 0.002;
+}
+
+//Traces a ray to a point on a disk that faces the surface, as large as the light source.
+//The disk also moves around the ring if the lamp has many flames.
+bool TraceLight(int alLight, vec3 avPos, vec3 avRayPos, int alSample, int alSampleNum)
+{
+	vec4 vParams = gvLights[alLight].vParams;
+	vec4 vSource = gvLights[alLight].vShadowSource;
+	vec3 vDir = normalize(vSource.xyz - avPos);
+	vec3 vSide = normalize(abs(vDir.y) < 0.9 ? cross(vDir, vec3(0.0, 1.0, 0.0)) : cross(vDir, vec3(1.0, 0.0, 0.0)));
+	vec3 vUp = cross(vSide, vDir);
+	float fSize = gFrame.vShadowSize.z != 0 ? vParams.x : 0.0;
+	float fRing = gFrame.vShadowSize.z != 0 ? vParams.w : 0.0;
+	//Without the ring all rays go to the middle, where there often is a part of the lamp
+	float fClearance = fRing < vParams.w ? max(vSource.w, 0.5) : vSource.w;
+
+	float fRadius = fSize * sqrt((float(alSample) + 0.5) / float(alSampleNum));
+	float fAngle = float(alSample) * kGoldenAngle;
+	vec2 vCircle = vec2(cos(fAngle), sin(fAngle));
+	vec3 vLightPos = vSource.xyz + (vSide * vCircle.x + vUp * vCircle.y) * fRadius + vec3(vCircle.x, 0.0, vCircle.y) * fRing;
+	return IsLightVisible(avRayPos, vLightPos, fClearance);
+}
+
 void main()
 {
-	ivec2 vPixel = ivec2(gl_GlobalInvocationID.xy);
-	if(any(greaterThanEqual(vPixel, gFrame.vShadowSize.xy))) return;
-
-	ivec2 vScreenPixel = ShadowToScreen(vPixel);
-	float fDepth = GetDepth(vScreenPixel);
-	if(fDepth <= 0.0001)
+	if(gl_LocalInvocationIndex == 0u)
 	{
-		imageStore(gShadowMap, vPixel, uvec4(0xFFFFFFFFu));
-		return;
+		glLit = 0u;
+		glBlocked = 0u;
+		glTestNum = 0u;
+		glItemNum = 0u;
+		for(int i = 0; i < kMaxLights; ++i) gvTests[i] = 0u;
 	}
+	barrier();
 
-	vec3 vViewPos = GetViewPos(vScreenPixel, fDepth);
-	vec3 vNormal = mat3(gFrame.mtxInvView) * GetViewNormal(vScreenPixel);
-	vec3 vPos = (gFrame.mtxInvView * vec4(vViewPos, 1.0)).xyz;
-	vec3 vRayPos = vPos + vNormal * (0.03 - vViewPos.z * 0.001);	//Depth is less exact far away
+	////////////////////////////
+	// What the pixel shows
+	ivec2 vPixel = ivec2(gl_GlobalInvocationID.xy);
+	const bool bInside = all(lessThan(vPixel, gFrame.vShadowSize.xy));
+	ivec2 vScreenPixel = ShadowToScreen(vPixel);
+	float fDepth = bInside ? GetDepth(vScreenPixel) : 0.0;
 
-	int lRays = gFrame.vScreen.w;
-	int lPattern = GetPattern(vPixel);
-	uvec2 vVisible = uvec2(0xFFFFFFFFu);
-	for(int i = 0; i < gFrame.vCounts.x; ++i)
+	const uint lIndex = gl_LocalInvocationIndex;
+	uint lUsed = 0u;
+	if(fDepth > 0.0001)
 	{
-		cLight light = gvLights[i];
-		vec3 vToLight = light.vPosRadius.xyz - vPos;
-		float fDistSqr = dot(vToLight, vToLight);
-		if(fDistSqr >= light.vPosRadius.w * light.vPosRadius.w || dot(vToLight, vNormal) <= 0.0) continue;
+		vec3 vViewPos = GetViewPos(vScreenPixel, fDepth);
+		vec3 vNormal = mat3(gFrame.mtxInvView) * GetViewNormal(vScreenPixel);
+		vec3 vPos = (gFrame.mtxInvView * vec4(vViewPos, 1.0)).xyz;
+		gvPos[lIndex] = vPos;
+		gvRayPos[lIndex] = vPos + vNormal * (0.03 - vViewPos.z * 0.001);	//Depth is less exact far away
 
-		//Too weak to be seen, with or without a shadow
-		if(int(light.vParams.y) == kLightType_Flame)
+		for(int i = 0; i < gFrame.vCounts.x; ++i)
 		{
-			if(light.vParams.z * GetFlameShadowStrength(light.vDiffuse.rgb * GetFlameFalloff(fDistSqr, light.vPosRadius.w)) <= 0.0) continue;
+			if(IsLightUsed(i, vPos, vNormal)) lUsed |= 1u << i;
 		}
-		else
-		{
-			float fStrongest = max(max(light.vDiffuse.r, light.vDiffuse.g), max(light.vDiffuse.b, light.vDiffuse.a));
-			if(fStrongest * light.vParams.z * (1.0 - fDistSqr / (light.vPosRadius.w * light.vPosRadius.w)) < 0.002) continue;
-		}
+	}
+	gvVisible0[lIndex] = 0xFFFFFFFFu;
+	gvVisible1[lIndex] = 0xFFFFFFFFu;
 
-		////////////////////////////
-		// Points on a disk that faces the surface, as large as the light source.
-		// The disk also moves around the ring if the lamp has many flames.
-		vec3 vDir = normalize(light.vShadowSource.xyz - vPos);
-		vec3 vSide = normalize(abs(vDir.y) < 0.9 ? cross(vDir, vec3(0.0, 1.0, 0.0)) : cross(vDir, vec3(1.0, 0.0, 0.0)));
-		vec3 vUp = cross(vSide, vDir);
-		float fSize = gFrame.vShadowSize.z != 0 ? light.vParams.x : 0.0;
-		float fRing = gFrame.vShadowSize.z != 0 ? light.vParams.w : 0.0;
-		//Without the ring all rays go to the middle, where there often is a part of the lamp
-		float fClearance = fRing < light.vParams.w ? max(light.vShadowSource.w, 0.5) : light.vShadowSource.w;
+	////////////////////////////
+	// Test rays. The 16 pixels use points all over the light. In low resolution they are too far apart.
+	if(gFrame.vScreen.z <= 2 && IsTestPixel(vPixel))
+	{
+		for(uint lLeft = lUsed; lLeft != 0u; lLeft &= lLeft - 1u) gvItems[atomicAdd(glTestNum, 1u)] = lIndex * 16u + uint(findLSB(lLeft));
+	}
+	barrier();
+
+	for(uint i = lIndex; i < glTestNum; i += kGroupSize)
+	{
+		uint lPixel = gvItems[i] >> 4;
+		int lLight = int(gvItems[i] & 15u);
+		int lSample = GetPattern(ivec2(lPixel & 7u, lPixel >> 3) >> 1);
+		if(TraceLight(lLight, gvPos[lPixel], gvRayPos[lPixel], lSample, 16))	atomicOr(glLit, 1u << lLight);
+		else																	atomicOr(glBlocked, 1u << lLight);
+		atomicAdd(gvTests[lLight], 1u);
+	}
+	barrier();
+
+	////////////////////////////
+	// All rays, for the lights where the test rays do not agree
+	for(uint lLeft = lUsed; lLeft != 0u; lLeft &= lLeft - 1u)
+	{
+		int lLight = findLSB(lLeft);
+		const bool bLit = (glLit & (1u << lLight)) != 0u;
+		const bool bBlocked = (glBlocked & (1u << lLight)) != 0u;
+		if(bLit == bBlocked || gvTests[lLight] < kMinTests)
+		{
+			gvItems[atomicAdd(glItemNum, 1u)] = lIndex * 16u + uint(lLight);
+		}
+		else if(bBlocked)
+		{
+			uint lMask = ~(15u << ((lLight & 7) * 4));
+			if(lLight < 8)	atomicAnd(gvVisible0[lIndex], lMask);
+			else			atomicAnd(gvVisible1[lIndex], lMask);
+		}
+	}
+	barrier();
+
+	const int lRays = gFrame.vScreen.w;
+	for(uint i = lIndex; i < glItemNum; i += kGroupSize)
+	{
+		uint lPixel = gvItems[i] >> 4;
+		int lLight = int(gvItems[i] & 15u);
+		int lPattern = GetPattern(ivec2(lPixel & 7u, lPixel >> 3));
 
 		//The first two points are on opposite sides. If they agree, the pixel is most likely not at the edge of a shadow.
 		int lSeen = 0;
@@ -617,17 +714,15 @@ void main()
 		for(; lTraced < lRays; ++lTraced)
 		{
 			if(lTraced == 2 && lSeen != 1) break;
-			float fSample = float(lPattern * lRays + lTraced);
-			float fRadius = fSize * sqrt((fSample + 0.5) / float(16 * lRays));
-			float fAngle = fSample * kGoldenAngle;
-			vec2 vCircle = vec2(cos(fAngle), sin(fAngle));
-			vec3 vLightPos = light.vShadowSource.xyz + (vSide * vCircle.x + vUp * vCircle.y) * fRadius + vec3(vCircle.x, 0.0, vCircle.y) * fRing;
-			if(IsLightVisible(vRayPos, vLightPos, fClearance)) ++lSeen;
+			if(TraceLight(lLight, gvPos[lPixel], gvRayPos[lPixel], lPattern * lRays + lTraced, 16 * lRays)) ++lSeen;
 		}
-		vVisible[i >> 3] = bitfieldInsert(vVisible[i >> 3], uint(lSeen * 15 / lTraced), (i & 7) * 4, 4);
+		uint lMask = ~((15u - uint(lSeen * 15 / lTraced)) << ((lLight & 7) * 4));
+		if(lLight < 8)	atomicAnd(gvVisible0[lPixel], lMask);
+		else			atomicAnd(gvVisible1[lPixel], lMask);
 	}
+	barrier();
 
-	imageStore(gShadowMap, vPixel, uvec4(vVisible, 0u, 0u));
+	if(bInside) imageStore(gShadowMap, vPixel, uvec4(gvVisible0[lIndex], gvVisible1[lIndex], 0u, 0u));
 }
 )GLSL";
 
@@ -654,6 +749,20 @@ void main()
 		imageStore(gFilteredShadowMap, vPixel, uvec4(vCenter, 0u, 0u));
 		return;
 	}
+
+	//Nothing to do in places that are the same all around, and that is most of them
+	uvec2 vValues[16];
+	uvec2 vDifferent = uvec2(0u);
+	for(int i = 0; i < 16; ++i)
+	{
+		vValues[i] = imageLoad(gShadowMap, clamp(vPixel + ivec2((i & 3) - 2, (i >> 2) - 2), ivec2(0), gFrame.vShadowSize.xy - 1)).rg;
+		vDifferent |= vValues[i] ^ vCenter;
+	}
+	if(vDifferent == uvec2(0u))
+	{
+		imageStore(gFilteredShadowMap, vPixel, uvec4(vCenter, 0u, 0u));
+		return;
+	}
 	vec3 vPos = GetViewPos(vScreenPixel, fDepth);
 	vec3 vNormal = GetViewNormal(vScreenPixel);
 
@@ -662,16 +771,14 @@ void main()
 	uvec4 vSum0 = uvec4(0u);
 	uvec4 vSum1 = uvec4(0u);
 	uint lCount = 0u;
-	for(int y = -2; y < 2; ++y)
-	for(int x = -2; x < 2; ++x)
+	for(int i = 0; i < 16; ++i)
 	{
-		ivec2 vSample = clamp(vPixel + ivec2(x, y), ivec2(0), gFrame.vShadowSize.xy - 1);
+		ivec2 vSample = clamp(vPixel + ivec2((i & 3) - 2, (i >> 2) - 2), ivec2(0), gFrame.vShadowSize.xy - 1);
 		ivec2 vSampleScreen = ShadowToScreen(vSample);
 		if(IsSameSurface(vPos, vNormal, GetViewPos(vSampleScreen, GetDepth(vSampleScreen))) == false) continue;
 
-		uvec2 vValue = imageLoad(gShadowMap, vSample).rg;
-		vSum0 += (uvec4(vValue.x) >> vShift) & 0x000F000Fu;
-		vSum1 += (uvec4(vValue.y) >> vShift) & 0x000F000Fu;
+		vSum0 += (uvec4(vValues[i].x) >> vShift) & 0x000F000Fu;
+		vSum1 += (uvec4(vValues[i].y) >> vShift) & 0x000F000Fu;
 		++lCount;
 	}
 	if(lCount == 0u)

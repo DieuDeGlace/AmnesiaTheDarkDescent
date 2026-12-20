@@ -44,6 +44,13 @@ Rays use the ray tracing hardware (`VK_KHR_ray_query`) if there is any, and a BV
 The lights with shadows are the nearest 16 flames and point lights that use the default falloff and have no gobo. Shadows fade
 out with distance (at 18 m, or before the first light that did not get a place), so nothing pops when the selection changes.
 
+A fourth of the pixels in each 8x8 block trace one ray to each light first. When they agree the whole block gets that result, so
+only the edges of shadows need all rays. The rays of a block are in a shared list to keep the entire GPU busy.
+
+All static objects block light, also those without the `CastShadows` flag in the map. More than 4000 walls, floors and other
+objects do not have it, and the lantern would shine right through them. The lantern casts shadows from a point on the player's
+side when the hands go through a wall (`cLuxHandObject_LightSource::UpdateShadowSource`).
+
 Objects with an alpha texture are part of the geometry, but triangles that are mostly cut out are not (`GetOpaqueIndices`).
 About a fifth of all materials have one, also the chandeliers, where only the chain and the candle flames are cut out.
 
@@ -85,11 +92,11 @@ moving objects in 1920x1080. The last argument is for physical light (16 shadow 
 
 | Settings | Shadows | Compose |
 | --- | --- | --- |
-| Physical, high shadows, lamps with 5 m radius (`2 2 2 0 5 0 1`) | 2.37 ms | 0.49 ms |
-| Physical, high shadows, lamps with 7 m radius (`2 2 2 0 7 0 1`) | 4.25 ms | 0.65 ms |
-| Physical, medium shadows, 5 m (`2 1 2 0 5 0 1`) | 1.63 ms | 0.49 ms |
-| Not physical, high shadows, 7 m (`2 2 2 0 7 0 0`) | 1.92 ms | 0.33 ms |
-| Not physical, high shadows, 20 m (`2 2 2 0 20 0 0`) | 5.41 ms | 0.49 ms |
+| Physical, high shadows, lamps with 5 m radius (`2 2 2 0 5 0 1`) | 1.55 ms | 0.47 ms |
+| Physical, high shadows, lamps with 7 m radius (`2 2 2 0 7 0 1`) | 2.46 ms | 0.60 ms |
+| Physical, high shadows, 12 m, most like the game (`2 2 2 0 12 0 1`) | 4.51 ms | 0.96 ms |
+| Physical, medium shadows, 7 m (`2 1 2 0 7 0 1`) | 2.21 ms | 0.60 ms |
+| Not physical, high shadows, 20 m (`2 2 2 0 20 0 0`) | 3.11 ms | 0.47 ms |
 
 Older numbers without physical light and with 8 shadow lights, CPU + GPU time per frame:
 
