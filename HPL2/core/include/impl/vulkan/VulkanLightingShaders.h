@@ -708,15 +708,13 @@ void main()
 		int lLight = int(gvItems[i] & 15u);
 		int lPattern = GetPattern(ivec2(lPixel & 7u, lPixel >> 3));
 
-		//The first two points are on opposite sides. If they agree, the pixel is most likely not at the edge of a shadow.
+		//The filter averages 16 pixels that all use different points, so there is no need for many rays here
 		int lSeen = 0;
-		int lTraced = 0;
-		for(; lTraced < lRays; ++lTraced)
+		for(int j = 0; j < lRays; ++j)
 		{
-			if(lTraced == 2 && lSeen != 1) break;
-			if(TraceLight(lLight, gvPos[lPixel], gvRayPos[lPixel], lPattern * lRays + lTraced, 16 * lRays)) ++lSeen;
+			if(TraceLight(lLight, gvPos[lPixel], gvRayPos[lPixel], lPattern * lRays + j, 16 * lRays)) ++lSeen;
 		}
-		uint lMask = ~((15u - uint(lSeen * 15 / lTraced)) << ((lLight & 7) * 4));
+		uint lMask = ~((15u - uint(lSeen * 15 / lRays)) << ((lLight & 7) * 4));
 		if(lLight < 8)	atomicAnd(gvVisible0[lPixel], lMask);
 		else			atomicAnd(gvVisible1[lPixel], lMask);
 	}

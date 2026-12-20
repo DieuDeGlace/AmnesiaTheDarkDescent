@@ -2,6 +2,7 @@
 # Build one with: cmake --build . --config Release --target <name>
 
 AddTestTarget(PhysicsBreakTest Physics/PhysicsBreakTest.cpp)
+AddTestTarget(PhysicsMovingShelfTest Physics/PhysicsMovingShelfTest.cpp)
 
 if(HPL2_VULKAN)
     AddTestTarget(VulkanDeviceTest Vulkan/VulkanDeviceTest.cpp)

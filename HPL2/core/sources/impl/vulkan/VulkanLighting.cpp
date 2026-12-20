@@ -622,7 +622,7 @@ namespace hpl {
 		frame.mvScreen[0] = aFrame.mlScreenWidth;
 		frame.mvScreen[1] = aFrame.mlScreenHeight;
 		frame.mvScreen[2] = GetShadowScale(mSettings.mShadowResolution);
-		frame.mvScreen[3] = mSettings.mShadowQuality == eShadowMapQuality_High ? 4 : 1;
+		frame.mvScreen[3] = mSettings.mShadowQuality == eShadowMapQuality_High ? 2 : 1;
 		frame.mvShadowSize[0] = mlShadowWidth;
 		frame.mvShadowSize[1] = mlShadowHeight;
 		frame.mvShadowSize[2] = mSettings.mShadowQuality != eShadowMapQuality_Low ? 1 : 0;

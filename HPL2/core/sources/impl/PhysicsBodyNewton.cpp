@@ -340,9 +340,12 @@ namespace hpl {
 	
 	//-----------------------------------------------------------------------
 
+	//Newton 2 only had one state for this. In Newton 3 a body that has come to rest is asleep and not frozen.
+
 	void cPhysicsBodyNewton::Enable()
 	{
 		NewtonBodySetFreezeState(mpNewtonBody, 0);
+		NewtonBodySetSleepState(mpNewtonBody, 0);
 	}
 	bool cPhysicsBodyNewton::GetEnabled() const
 	{

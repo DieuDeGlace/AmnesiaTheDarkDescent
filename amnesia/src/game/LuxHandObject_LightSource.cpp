@@ -304,18 +304,35 @@ void cLuxHandObject_LightSource::UpdateSwayPhysics(float afTimeStep)
 //-----------------------------------------------------------------------
 
 /**
- * The hands go through walls when the player is close to them. Keeps the point that shadows are cast from on the side of the player,
- * or else the lantern would light up the other side. The light itself is not changed.
+ * Casts shadows from the middle of the part that sways. The light is next to the lantern and does not follow when it sways, and that close
+ * to the eyes it is easy to see that the shadows do not line up. The light itself is not changed.
+ *
+ * The hands also go through walls when the player is close to them. Then shadows are cast from the side of the player, or else the lantern
+ * would light up the other side.
  */
 void cLuxHandObject_LightSource::UpdateShadowSource()
 {
 	const float fWallDistance = 0.1f;
 	const float fClearance = 0.15f;	//Same as the default of iLight
 
+	////////////////////////////
+	// Get the middle of the lantern
+	cSubMeshEntity *pSwaySubEnt = NULL;
+	for(int i=0; i<mpMeshEntity->GetSubMeshEntityNum(); ++i)
+	{
+		cSubMeshEntity *pSubEnt = mpMeshEntity->GetSubMeshEntity(i);
+		if(pSubEnt->GetSubMesh()->GetName() != msSkipSwaySubMesh) pSwaySubEnt = pSubEnt;
+	}
+	if(pSwaySubEnt==NULL) return;
+
+	cBoundingVolume *pBV = pSwaySubEnt->GetBoundingVolume();
+	const cVector3f vLightPos = cMath::MatrixMul(pSwaySubEnt->GetWorldMatrix(), (pBV->GetLocalMin() + pBV->GetLocalMax()) * 0.5f);
+
+	////////////////////////////
+	// Set the source of all lights
 	const cVector3f vStart = gpBase->mpPlayer->GetCamera()->GetPosition();
 	for(size_t i=0; i<mvLights.size(); ++i)
 	{
-		const cVector3f vLightPos = mvLights[i]->GetWorldPosition();
 		cVector3f vDir = vLightPos - vStart;
 		const float fLength = vDir.Length();
 		if(fLength < 0.001f) continue;

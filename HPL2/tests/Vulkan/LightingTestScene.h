@@ -47,7 +47,7 @@ public:
 class cLightingTestScene
 {
 public:
-	cLightingTestScene() : mvCamera(0, 1.7f, 15), mpAccumBuffer(NULL), mpScreenTexture(NULL), mpScreenBuffer(NULL), mpFalloff(NULL), mlWidth(0), mlHeight(0)
+	cLightingTestScene() : mlShadowLights(-1), mvCamera(0, 1.7f, 15), mpAccumBuffer(NULL), mpScreenTexture(NULL), mpScreenBuffer(NULL), mpFalloff(NULL), mlWidth(0), mlHeight(0)
 	{
 		for(int i=0; i<4; ++i) mvGBuffer[i] = NULL;
 	}
@@ -126,6 +126,36 @@ public:
 			object.mfSize = 0.8f;
 			mvObjects.push_back(object);
 		}
+	}
+
+	/**
+	 * Loads a scene without moving objects: number of triangles, shadow lights and direct lights, then the corners of the triangles,
+	 * and then the lights as cLightingLight.
+	 */
+	bool LoadScene(const char *apFile)
+	{
+		FILE *pFile = fopen(apFile, "rb");
+		if(pFile==NULL) return false;
+
+		int vNum[3] = {0,0,0};
+		bool bOk = fread(vNum, sizeof(int), 3, pFile) == 3;
+		for(int i=0; bOk && i<vNum[0]; ++i)
+		{
+			cVector3f vPos[3];
+			for(int j=0; j<3; ++j) bOk = bOk && fread(vPos[j].v, sizeof(float), 3, pFile) == 3;
+			AddTriangle(mvStatic, vPos[0], vPos[1], vPos[2], cColor(0.5f, 0.45f, 0.4f, 1));
+		}
+		for(int i=0; bOk && i<vNum[1]+vNum[2]; ++i)
+		{
+			cLightingLight light;
+			bOk = fread(&light, sizeof(light), 1, pFile) == 1;
+			mvLights.push_back(light);
+		}
+		fclose(pFile);
+
+		mlShadowLights = vNum[1];
+		AddBox(mvBox, cVector3f(-0.5f,-0.5f,-0.5f), cVector3f(0.5f,0.5f,0.5f), 1, cColor(0.4f,0.3f,0.2f,1));
+		return bOk;
 	}
 
 	//////////////////////////////////
@@ -270,6 +300,12 @@ public:
 		for(size_t i=0; i<mvLights.size(); ++i)
 		{
 			cLightingLight light = mvLights[i];
+			if(mlShadowLights >= 0)
+			{
+				if((int)i < mlShadowLights)	pLighting->AddShadowLight(light);
+				else						pLighting->AddDirectLight(light);
+				continue;
+			}
 			int lX = (int)i/6, lZ = (int)i%6;
 			if(bPhysical)
 			{
@@ -290,7 +326,7 @@ public:
 
 		cLightingFrame frame;
 		GetFrame(&frame);
-		frame.mvCameraPos[2] -= alFrame*0.02f;
+		if(mlShadowLights < 0) frame.mvCameraPos[2] -= alFrame*0.02f;
 		iTexture *vGBuffer[4] = { mvGBuffer[0], mvGBuffer[1], mvGBuffer[2], NULL };
 		pLighting->RenderFrame(frame, vGBuffer, mpFalloff, mpAccumBuffer);
 	}
@@ -302,6 +338,7 @@ public:
 	std::vector<unsigned int> mvBoxIndices;
 	std::vector<cLightingTestObject> mvObjects;
 	std::vector<cLightingLight> mvLights;
+	int mlShadowLights;							//Negative if the scene was not loaded from a file
 	cVector3f mvCamera;
 
 	iTexture *mvGBuffer[4];						//Diffuse, normal, depth and the accumulation buffer

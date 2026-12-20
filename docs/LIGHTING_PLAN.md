@@ -48,8 +48,13 @@ A fourth of the pixels in each 8x8 block trace one ray to each light first. When
 only the edges of shadows need all rays. The rays of a block are in a shared list to keep the entire GPU busy.
 
 All static objects block light, also those without the `CastShadows` flag in the map. More than 4000 walls, floors and other
-objects do not have it, and the lantern would shine right through them. The lantern casts shadows from a point on the player's
-side when the hands go through a wall (`cLuxHandObject_LightSource::UpdateShadowSource`).
+objects do not have it, and the lantern would shine right through them. The lantern casts shadows from the middle of the swaying
+part, the light itself is about 10 cm next to it. When the hands go through a wall the shadows are cast from a point on the
+player's side (`cLuxHandObject_LightSource::UpdateShadowSource`).
+
+Candles partly hide behind their own chandelier, so large parts of a room can be in a soft shadow, and there all pixels trace rays.
+High quality uses 2 rays and medium 1. Each pixel aims at another point on the light and the filter averages 16 of them. Compared to
+16 rays in real maps, the average error is below 0.4 of 255 for both.
 
 Objects with an alpha texture are part of the geometry, but triangles that are mostly cut out are not (`GetOpaqueIndices`).
 About a fifth of all materials have one, also the chandeliers, where only the chain and the candle flames are cut out.
@@ -77,7 +82,7 @@ Options menu, Graphics, Advanced. Applied without a restart.
 | --- | --- | --- |
 | Lighting | `LightingQuality` 0-3 | Off / Low / Medium / High. Size of the grid, rays per probe and probes per frame. Off is the original look. |
 | Shadows | `ShadowsActive` | Also turns ray traced shadows on and off. |
-| Shadow quality | `ShadowQuality` 0-2 | Hard / soft / soft with up to 4 rays. Spot light shadow maps as before (those need a restart). |
+| Shadow quality | `ShadowQuality` 0-2 | Hard / soft / soft with 2 rays. Spot light shadow maps as before (those need a restart). |
 | Shadow resolution | `ShadowResolution` 0-2 | Mask in 1/4, 1/2 or full resolution. Spot light shadow maps as before (those need a restart). |
 
 The language files of the game have no text for "Lighting", so the English text in `LuxMainMenu_Options.cpp` is used. Add
@@ -92,11 +97,14 @@ moving objects in 1920x1080. The last argument is for physical light (16 shadow 
 
 | Settings | Shadows | Compose |
 | --- | --- | --- |
-| Physical, high shadows, lamps with 5 m radius (`2 2 2 0 5 0 1`) | 1.55 ms | 0.47 ms |
-| Physical, high shadows, lamps with 7 m radius (`2 2 2 0 7 0 1`) | 2.46 ms | 0.60 ms |
-| Physical, high shadows, 12 m, most like the game (`2 2 2 0 12 0 1`) | 4.51 ms | 0.96 ms |
+| Physical, high shadows, lamps with 5 m radius (`2 2 2 0 5 0 1`) | 1.53 ms | 0.48 ms |
+| Physical, high shadows, lamps with 7 m radius (`2 2 2 0 7 0 1`) | 2.39 ms | 0.61 ms |
+| Physical, high shadows, 12 m (`2 2 2 0 12 0 1`) | 4.25 ms | 0.99 ms |
 | Physical, medium shadows, 7 m (`2 1 2 0 7 0 1`) | 2.21 ms | 0.60 ms |
-| Not physical, high shadows, 20 m (`2 2 2 0 20 0 0`) | 3.11 ms | 0.47 ms |
+| Not physical, high shadows, 20 m (`2 2 2 0 20 0 0`) | 2.85 ms | 0.47 ms |
+
+The geometry and lights of four real maps (24 views, the 8th argument loads a scene from a file): shadows take 2.9 ms on average and
+9.2 ms at most, in the middle of the rainy hall with its many chandeliers. The test hall has much less soft shadow than that.
 
 Older numbers without physical light and with 8 shadow lights, CPU + GPU time per frame:
 
@@ -112,8 +120,7 @@ Older numbers without physical light and with 8 shadow lights, CPU + GPU time pe
 
 The time of the shadows depends on how much of the screen the lights reach. In a real map (`00_rainy_hall`) they took 5.6 ms
 with high quality and resolution. With lights that reach 20 m the benchmark
-(`2 2 2 0 20`) takes 5.04 ms, and 5.65 ms if all lights are chandeliers (`2 2 2 0 20 0.5`). All 4 rays are only
-used where the first 2 do not agree. Medium quality takes 2.79 and 2.87 ms.
+(`2 2 2 0 20`) takes 5.04 ms, and 5.65 ms if all lights are chandeliers (`2 2 2 0 20 0.5`).
 
 Shadows are cast from the flames of a lamp and not from its light, see `cLuxProp_Lamp::SetupShadowSource`. The lights are often
 more than a meter away from the flame. Without physical light, lamps with three flames or more cast shadows from a ring.

@@ -19,6 +19,7 @@
 //Lighting benchmark: CPU and GPU time of the lighting layer in a synthetic hall at 1920x1080.
 //Nothing is shown on screen. Arguments, all optional: <lighting quality 0-3> <shadow quality 0-2> <shadow resolution 0-2>
 //<software rays 0-1> <radius of the lights in meters> <radius of the ring of flames in meters> <physical light 0-1>
+//<file with another scene, see cLightingTestScene::LoadScene> <file to save a picture to, raw RGBA>
 
 #include "LightingTestScene.h"
 
@@ -52,9 +53,10 @@ int main(int argc, char *argv[])
 	pGfx->GetLighting()->SetSettings(settings);
 
 	cLightingTestScene scene;
-	scene.CreateHall();
-	if(argc > 5) for(size_t i=0; i<scene.mvLights.size(); ++i) scene.mvLights[i].mvPositionRadius[3] = (float)atof(argv[5]);
-	if(argc > 6) for(size_t i=0; i<scene.mvLights.size(); ++i) scene.mvLights[i].mvParams[3] = (float)atof(argv[6]);
+	if(argc > 8 && scene.LoadScene(argv[8])==false) return 1;
+	if(argc <= 8) scene.CreateHall();
+	if(argc > 5 && argc <= 8) for(size_t i=0; i<scene.mvLights.size(); ++i) scene.mvLights[i].mvPositionRadius[3] = (float)atof(argv[5]);
+	if(argc > 6 && argc <= 8) for(size_t i=0; i<scene.mvLights.size(); ++i) scene.mvLights[i].mvParams[3] = (float)atof(argv[6]);
 	scene.CreateGBuffer(pGfx, 1920, 1080);
 	printf("%d static triangles, %d moving objects, %d lights\n", (int)scene.mvStatic.size(), (int)scene.mvObjects.size(), (int)scene.mvLights.size());
 
@@ -65,6 +67,14 @@ int main(int argc, char *argv[])
 	{
 		pGfx->GetCommandBuffer();
 		pGfx->WaitAndFinishRendering();
+
+		//Light is added each frame, so the picture must start with a black one
+		if(i == lWarmUp + lFrames - 1)
+		{
+			pGfx->SetCurrentFrameBuffer(scene.mpAccumBuffer);
+			pGfx->SetClearColor(cColor(0,0));
+			pGfx->ClearFrameBuffer(eClearFrameBufferFlag_Color);
+		}
 
 		double fStart = GetMs();
 		scene.Render(pGfx, i);
@@ -85,6 +95,19 @@ int main(int argc, char *argv[])
 	cVulkanLighting *pLighting = static_cast<cVulkanLighting*>(pGfx->GetLighting());
 	printf("GPU: geometry %.2f ms, probes %.2f ms, shadows %.2f ms, compose %.2f ms\n", pLighting->GetPassTime(eLightingPass_Geometry),
 			pLighting->GetPassTime(eLightingPass_Probes), pLighting->GetPassTime(eLightingPass_Shadows), pLighting->GetPassTime(eLightingPass_Compose));
+
+	if(argc > 9)
+	{
+		cBitmap *pBitmap = scene.CreateBitmap(pGfx);
+		FILE *pFile = fopen(argv[9], "wb");
+		if(pFile)
+		{
+			//Raw RGBA
+			fwrite(pBitmap->GetData(0,0)->mpData, 1, 1920*1080*4, pFile);
+			fclose(pFile);
+		}
+		hplDelete(pBitmap);
+	}
 
 	scene.Destroy(pGfx);
 	hplDelete(pGfx);
