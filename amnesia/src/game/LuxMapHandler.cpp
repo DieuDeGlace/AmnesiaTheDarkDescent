@@ -267,7 +267,11 @@ void cLuxMapHandler::UpdateViewportRenderProperties()
 	}
 
 	iToneMapping *pToneMapping = gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetToneMapping();
-	if(pToneMapping) pToneMapping->SetActive(gpBase->mpConfigHandler->mbToneMapping);
+	if(pToneMapping)
+	{
+		pToneMapping->SetActive(gpBase->mpConfigHandler->mbToneMapping);
+		pToneMapping->SetMaxBrightness(gpBase->mpConfigHandler->mfToneMappingWhite);
+	}
 }
 
 //-----------------------------------------------------------------------

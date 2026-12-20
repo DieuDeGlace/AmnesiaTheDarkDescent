@@ -61,6 +61,7 @@ public:
 	int mlShadowRes;
 	int mlLightingQuality; //eLightingQuality
 	bool mbToneMapping; //Only in the config file
+	float mfToneMappingWhite; //Only in the config file
 
 	bool mbSSAOActive;
 	int mlSSAOSamples;

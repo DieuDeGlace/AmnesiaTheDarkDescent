@@ -101,6 +101,7 @@ void cLuxConfigHandler::LoadMainConfig()
 	mlLightingQuality =	gpBase->mpMainConfig->GetInt("Graphics", "LightingQuality", eLightingQuality_Medium);
 	mlLightingQuality =	cMath::Clamp(mlLightingQuality, 0, eLightingQuality_LastEnum-1);
 	mbToneMapping =		gpBase->mpMainConfig->GetBool("Graphics", "ToneMapping", true);
+	mfToneMappingWhite = gpBase->mpMainConfig->GetFloat("Graphics", "ToneMappingWhite", 0.85f);
 	
 	// Misc
 	mbWorldReflection = gpBase->mpMainConfig->GetBool("Graphics", "WorldReflection", true);
@@ -185,6 +186,7 @@ void cLuxConfigHandler::SaveMainConfig()
 	gpBase->mpMainConfig->SetInt("Graphics","ShadowResolution", mlShadowRes);
 	gpBase->mpMainConfig->SetInt("Graphics","LightingQuality", mlLightingQuality);
 	gpBase->mpMainConfig->SetBool("Graphics", "ToneMapping", mbToneMapping);
+	gpBase->mpMainConfig->SetFloat("Graphics", "ToneMappingWhite", mfToneMappingWhite);
 
 	gpBase->mpMainConfig->SetInt("Graphics","ParallaxQuality", mlParallaxQuality);
 	gpBase->mpMainConfig->SetBool("Graphics", "ParallaxEnabled", mbParallaxEnabled);

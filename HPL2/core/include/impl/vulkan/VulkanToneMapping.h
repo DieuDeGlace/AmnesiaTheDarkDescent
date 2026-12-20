@@ -45,6 +45,8 @@ namespace hpl {
 		void SetActive(bool abX){ mbActive = abX;}
 		bool IsActive(){ return mbActive;}
 
+		void SetMaxBrightness(float afX);
+
 		void Render(const cVector2l& avSize, iTexture *apColor);
 
 	private:
@@ -52,6 +54,8 @@ namespace hpl {
 		cVulkanDevice *mpDevice;
 		bool mbActive;
 		bool mbFormatWarned;
+		float mfMaxBrightness;
+		float mfExposure;
 
 		cVulkanCompute mPass;
 	};

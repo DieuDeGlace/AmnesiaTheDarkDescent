@@ -27,6 +27,7 @@
 #include "graphics/Texture.h"
 #include "graphics/GPUProgram.h"
 #include "graphics/GPUShader.h"
+#include "graphics/ToneMapping.h"
 
 #include "system/PreprocessParser.h"
 
@@ -159,12 +160,37 @@ namespace hpl {
 		
 
 		/////////////////////////
+		// With tone mapping the bloom must not make bright light white again. The input is drawn first and then the bloom on
+		// top, which adds less the brighter the input is. The shader adds both, so it gets a black texture as input.
+		iToneMapping *pToneMapping = mpLowLevelGraphics->GetToneMapping();
+		const bool bSoftBloom = pToneMapping && pToneMapping->IsActive() && mpBloomType->mpBloomProgram;
+		iTexture *pAddTexture = apInputTexture;
+		if(bSoftBloom)
+		{
+			SetFrameBuffer(mpBlurBuffer[0]);
+			mpLowLevelGraphics->SetClearColor(cColor(0,0));
+			mpCurrentComposite->ClearFrameBuffer(eClearFrameBufferFlag_Color, false);
+			pAddTexture = mpBlurTexture[0];
+		}
+
+		/////////////////////////
 		// Render the input and blur as bloom onto the final buffer.
 		// This function sets to frame buffer is post effect is last!
         SetFinalFrameBuffer(apFinalTempBuffer);
 
+		if(bSoftBloom)
+		{
+			mpCurrentComposite->SetProgram(NULL);
+			mpCurrentComposite->SetTexture(0, apInputTexture);
+			mpCurrentComposite->SetTexture(1, NULL);
+			DrawQuad(0,1,apInputTexture,true);
+
+			mpLowLevelGraphics->SetBlendActive(true);
+			mpLowLevelGraphics->SetBlendFunc(eBlendFunc_One, eBlendFunc_OneMinusSrcColor);
+		}
+
 		mpCurrentComposite->SetTexture(0, mpBlurTexture[1]);
-		mpCurrentComposite->SetTexture(1, apInputTexture);
+		mpCurrentComposite->SetTexture(1, pAddTexture);
 		
 		mpCurrentComposite->SetProgram(mpBloomType->mpBloomProgram);
 		if(mpBloomType->mpBloomProgram)
@@ -173,6 +199,8 @@ namespace hpl {
 		}
 		
 		DrawQuad(0,1,mpBlurTexture[1], apInputTexture, true, true);
+
+		if(bSoftBloom) mpLowLevelGraphics->SetBlendActive(false);
 		
 		return apFinalTempBuffer->GetColorBuffer(0)->ToTexture();
 	}

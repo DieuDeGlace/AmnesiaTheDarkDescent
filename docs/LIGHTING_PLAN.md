@@ -109,10 +109,12 @@ Radeon PRO W6600:
 
 On Vulkan the scene is drawn to a float buffer, so lights that add up to more than white are not cut off. At the end of the
 scene `impl/vulkan/VulkanToneMapping` (`GetToneMapping()`, NULL on OpenGL) brings them back with the curve from Uncharted 2 by
-John Hable. Post effects, HUD and menus come after that and are not changed.
+John Hable. HUD and menus come after that and are not changed. The bloom also comes after it, and would make bright light white again if
+it was added like in the original. With tone mapping it adds less the brighter the picture already is.
 
 The colors of the game are made for the screen, so they are made linear before the curve. The exposure is set so that dark
-colors do not change: 0.1 -> 0.10, 0.2 -> 0.20, 0.3 -> 0.29, 0.5 -> 0.47, 0.7 -> 0.61, 1 -> 0.75, 2 -> 0.95, 3 -> 1.
+colors do not change: 0.1 -> 0.10, 0.2 -> 0.20, 0.3 -> 0.29, 0.5 -> 0.45, 0.7 -> 0.57, 1 -> 0.68, 2 -> 0.80, 6 -> 0.85.
+`ToneMappingWhite` (0.5-1, default 0.85) under `Graphics` in `main_settings.cfg` sets how bright the brightest light gets.
 
 It takes 0.02 ms at 1920x1080. `ToneMapping="false"` under `Graphics` in `main_settings.cfg` turns it off, then bright light is
 cut off at white like in the original. There is no menu option. Gameplay light levels do not use the picture, so sanity is not changed.

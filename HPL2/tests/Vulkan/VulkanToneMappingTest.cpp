@@ -137,7 +137,7 @@ static void RunTest(cLowLevelGraphicsVulkan *apGfx)
 
 	////////////////////////////
 	// Curve
-	const float vLevels[] = { 0, 0.02f, 0.05f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.7f, 0.85f, 1, 1.5f, 2, 2.5f, 3 };
+	const float vLevels[] = { 0, 0.02f, 0.05f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.7f, 0.85f, 1, 1.5f, 2, 3, 4 };
 	float fMaxDiff = 0, fPrev = -1;
 	bool bRises = true;
 	for(size_t i=0; i<sizeof(vLevels)/sizeof(float); ++i)
@@ -149,8 +149,11 @@ static void RunTest(cLowLevelGraphicsVulkan *apGfx)
 		fPrev = fMapped;
 	}
 	Check(fMaxDiff < 0.01f, "dark colors stay the same");
-	Check(bRises, "brighter light is always brighter, up to 3 times white");
-	Check(fPrev > 0.99f && picture.GetMapped(50) > 0.99f, "the brightest light is white");
+	Check(bRises, "brighter light is always brighter, up to 4 times white");
+	Check(fabsf(picture.GetMapped(50) - 0.85f) < 0.005f, "the brightest light is as bright as it is set to");
+	apGfx->GetToneMapping()->SetMaxBrightness(1);
+	Check(fabsf(picture.GetMapped(0.2f) - 0.2f) < 0.005f && picture.GetMapped(50) > 0.99f, "dark colors do not depend on the max brightness");
+	apGfx->GetToneMapping()->SetMaxBrightness(0.85f);
 
 	Check(fabsf(picture.GetMapped(0.7f, false) - 0.7f) < 0.005f && picture.GetMapped(2, false) > 0.99f, "not active, only cut off at white");
 
@@ -168,6 +171,11 @@ static void RunTest(cLowLevelGraphicsVulkan *apGfx)
 	picture.Blend(cColor(0.75f, 1), eBlendFunc_One, eBlendFunc_One);
 	picture.Blend(cColor(0.5f, 1), eBlendFunc_Zero, eBlendFunc_SrcColor);
 	Check(fabsf(picture.Get().r - 0.625f) < 0.01f, "light above white is not lost when blending");
+
+	//Same as the bloom does on top of the brightest color
+	picture.Clear(cColor(0.85f, 1));
+	picture.Blend(cColor(0.61f, 1), eBlendFunc_One, eBlendFunc_OneMinusSrcColor);
+	Check(fabsf(picture.Get().r - 0.94f) < 0.01f, "bloom does not make the brightest light white");
 
 	picture.Clear(cColor(0.5f, 1));
 	picture.Blend(cColor(0.25f, 0.25f, 0.25f, 3), eBlendFunc_SrcAlpha, eBlendFunc_OneMinusSrcAlpha);

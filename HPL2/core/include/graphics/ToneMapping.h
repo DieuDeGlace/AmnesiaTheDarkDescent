@@ -44,6 +44,11 @@ namespace hpl {
 		virtual bool IsActive()=0;
 
 		/**
+		 * How bright the brightest light gets, 0.5-1 where 1 is the white of the screen. Dark colors are not changed by it.
+		 */
+		virtual void SetMaxBrightness(float afX)=0;
+
+		/**
 		 * Changes the colors in the texture, which must be ePixelFormat_RGBA16. After this they are all 0-1.
 		 */
 		virtual void Render(const cVector2l& avSize, iTexture *apColor)=0;
