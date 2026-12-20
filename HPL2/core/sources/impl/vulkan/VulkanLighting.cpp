@@ -561,10 +561,10 @@ namespace hpl {
 		VkImageView normalView = cVulkanTexture::GetStorageView(apGBufferTextures[1]);
 		VkImageView depthView = cVulkanTexture::GetStorageView(apGBufferTextures[2]);
 		VkImageView specularView = apGBufferTextures[3] ? cVulkanTexture::GetStorageView(apGBufferTextures[3]) : diffuseView; //Not read if there is none
-		VkImageView accumView = pAccumBuffer ? cVulkanTexture::GetStorageView(pAccumBuffer->ToTexture()) : VK_NULL_HANDLE;
+		VkImageView accumView = pAccumBuffer ? cVulkanTexture::GetStorageView(pAccumBuffer->ToTexture(), VK_FORMAT_R16G16B16A16_SFLOAT) : VK_NULL_HANDLE;
 		if(!diffuseView || !normalView || !depthView || !specularView || !accumView)
 		{
-			if(mbFormatWarned==false) Warning("Ray traced lighting needs 32 bit RGBA for the G-buffer and accumulation buffer\n");
+			if(mbFormatWarned==false) Warning("Ray traced lighting needs 32 bit RGBA for the G-buffer and 64 bit for the accumulation buffer\n");
 			mbFormatWarned = true;
 			return false;
 		}

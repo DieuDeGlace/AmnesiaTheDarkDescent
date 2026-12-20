@@ -236,6 +236,8 @@ namespace hpl {
 		void AddLightsToLighting();
 		void RenderLighting();
 
+		void RenderToneMapping();
+
 		iLighting *mpCurrentLighting;				//NULL if not used in this rendering
 		iTexture *mpLightingFalloffMap;
 		unsigned int mlLightingWorldId;				//World that the static geometry was made from

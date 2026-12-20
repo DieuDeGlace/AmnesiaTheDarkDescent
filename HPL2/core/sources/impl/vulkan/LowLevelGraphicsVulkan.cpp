@@ -328,6 +328,7 @@ namespace hpl {
 
 			mLighting.Destroy();
 			mAmbientOcclusion.Destroy();
+		mToneMapping.Destroy();
 
 			DestroyBackBuffer();
 			mSwapChain.Destroy();
@@ -531,6 +532,7 @@ namespace hpl {
 
 		if(mLighting.Init(this, &mDevice)==false) Warning("Could not initialize ray traced lighting, only the normal lights are used\n");
 		mbAmbientOcclusionReady = mAmbientOcclusion.Init(this, &mDevice);
+		if(mToneMapping.Init(this, &mDevice)==false) Warning("Vulkan: could not create tone mapping, bright light is cut off\n");
 
 		Log("  Vulkan device: %s\n", props.deviceName);
 		Log("  Vulkan API: %d.%d.%d, driver %u\n", VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
@@ -2159,7 +2161,7 @@ namespace hpl {
 			pAlpha[0] = mbAlphaTestActive ? 1.0f : 0.0f;
 			pAlpha[1] = (float)mAlphaTestFunc;
 			pAlpha[2] = mfAlphaTestFuncRef;
-			pAlpha[3] = 0;
+			pAlpha[3] = mbBlendActive ? 1.0f : 0.0f;
 		}
 	}
 

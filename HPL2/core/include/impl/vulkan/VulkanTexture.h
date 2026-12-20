@@ -133,7 +133,7 @@ namespace hpl {
 		/**
 		 * The view of a render target to use in a compute shader, NULL if it is not 32 bit RGBA.
 		 */
-		static VkImageView GetStorageView(iTexture *apTexture);
+		static VkImageView GetStorageView(iTexture *apTexture, VkFormat aFormat=VK_FORMAT_R8G8B8A8_UNORM);
 
 		void GetSamplerKey(cVulkanSamplerKey *apKey);
 		eVulkanSamplerType GetSamplerType();

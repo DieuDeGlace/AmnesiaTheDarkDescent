@@ -265,6 +265,9 @@ void cLuxMapHandler::UpdateViewportRenderProperties()
 		settings.mShadowResolution = (eShadowMapResolution)gpBase->mpConfigHandler->mlShadowRes;
 		pLighting->SetSettings(settings);
 	}
+
+	iToneMapping *pToneMapping = gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetToneMapping();
+	if(pToneMapping) pToneMapping->SetActive(gpBase->mpConfigHandler->mbToneMapping);
 }
 
 //-----------------------------------------------------------------------

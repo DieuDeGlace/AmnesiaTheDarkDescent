@@ -25,6 +25,7 @@
 #include "impl/vulkan/LowLevelGraphicsVulkan.h"
 #include "impl/vulkan/VulkanBvh.h"
 #include "graphics/Lighting.h"
+#include "graphics/Bitmap.h"
 #include "graphics/Texture.h"
 #include "graphics/FrameBuffer.h"
 #include "math/Math.h"
@@ -46,7 +47,7 @@ public:
 class cLightingTestScene
 {
 public:
-	cLightingTestScene() : mvCamera(0, 1.7f, 15), mpAccumBuffer(NULL), mpFalloff(NULL), mlWidth(0), mlHeight(0)
+	cLightingTestScene() : mvCamera(0, 1.7f, 15), mpAccumBuffer(NULL), mpScreenTexture(NULL), mpScreenBuffer(NULL), mpFalloff(NULL), mlWidth(0), mlHeight(0)
 	{
 		for(int i=0; i<4; ++i) mvGBuffer[i] = NULL;
 	}
@@ -182,10 +183,15 @@ public:
 		mvGBuffer[0] = CreateTarget(apGfx, &vDiffuse[0]);
 		mvGBuffer[1] = CreateTarget(apGfx, &vNormal[0]);
 		mvGBuffer[2] = CreateTarget(apGfx, &vDepth[0]);
-		mvGBuffer[3] = CreateTarget(apGfx, NULL);
+		mvGBuffer[3] = CreateTarget(apGfx, NULL, ePixelFormat_RGBA16);
 		mpAccumBuffer = apGfx->CreateFrameBuffer("Accum");
 		mpAccumBuffer->SetTexture2D(0, mvGBuffer[3]);
 		mpAccumBuffer->CompileAndValidate();
+
+		mpScreenTexture = CreateTarget(apGfx, NULL);
+		mpScreenBuffer = apGfx->CreateFrameBuffer("Screen");
+		mpScreenBuffer->SetTexture2D(0, mpScreenTexture);
+		mpScreenBuffer->CompileAndValidate();
 
 		unsigned char vFalloff[256*4];
 		for(int i=0; i<256; ++i) for(int c=0; c<4; ++c) vFalloff[i*4+c] = (unsigned char)(255 - i);
@@ -198,6 +204,8 @@ public:
 	void Destroy(cLowLevelGraphicsVulkan *apGfx)
 	{
 		if(mpAccumBuffer) hplDelete(mpAccumBuffer);
+		if(mpScreenBuffer) hplDelete(mpScreenBuffer);
+		if(mpScreenTexture) hplDelete(mpScreenTexture);
 		if(mpFalloff) hplDelete(mpFalloff);
 		for(int i=0; i<4; ++i) if(mvGBuffer[i]) hplDelete(mvGBuffer[i]);
 	}
@@ -289,16 +297,31 @@ public:
 
 	iTexture *mvGBuffer[4];						//Diffuse, normal, depth and the accumulation buffer
 	iFrameBuffer *mpAccumBuffer;
+	iTexture *mpScreenTexture;					//Copy of the accumulation buffer with 8 bits
+	iFrameBuffer *mpScreenBuffer;
 	iTexture *mpFalloff;
 	int mlWidth;
 	int mlHeight;
 
+	/**
+	 * Picture of the accumulation buffer, everything above white is cut off.
+	 */
+	cBitmap* CreateBitmap(cLowLevelGraphicsVulkan *apGfx)
+	{
+		apGfx->SetCurrentFrameBuffer(mpAccumBuffer);
+		apGfx->CopyFrameBufferToTexure(mpScreenTexture, 0, cVector2l(mlWidth,mlHeight), 0);
+		apGfx->SetCurrentFrameBuffer(mpScreenBuffer);
+		cBitmap *pBitmap = apGfx->CopyFrameBufferToBitmap();
+		apGfx->SetCurrentFrameBuffer(mpAccumBuffer);
+		return pBitmap;
+	}
+
 private:
-	iTexture* CreateTarget(cLowLevelGraphicsVulkan *apGfx, unsigned char *apData)
+	iTexture* CreateTarget(cLowLevelGraphicsVulkan *apGfx, unsigned char *apData, ePixelFormat aFormat=ePixelFormat_RGBA)
 	{
 		iTexture *pTexture = apGfx->CreateTexture("Target", eTextureType_Rect, eTextureUsage_RenderTarget);
 		pTexture->SetUseMipMaps(false);
-		pTexture->CreateFromRawData(cVector3l(mlWidth,mlHeight,1), ePixelFormat_RGBA, apData);
+		pTexture->CreateFromRawData(cVector3l(mlWidth,mlHeight,1), aFormat, apData);
 		return pTexture;
 	}
 };

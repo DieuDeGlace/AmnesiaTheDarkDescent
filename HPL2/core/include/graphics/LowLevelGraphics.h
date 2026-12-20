@@ -38,6 +38,7 @@ namespace hpl {
 	class iMutex;
 	class iLighting;
 	class iAmbientOcclusion;
+	class iToneMapping;
 
 	//----------------------------------------
 		
@@ -91,6 +92,11 @@ namespace hpl {
 		 * Ambient occlusion made by the backend, NULL if it has none.
 		 */
 		virtual iAmbientOcclusion* GetAmbientOcclusion(){ return NULL; }
+
+		/**
+		 * Tone mapping, NULL if the backend has none. The scene is drawn to a float texture if there is one.
+		 */
+		virtual iToneMapping* GetToneMapping(){ return NULL; }
 		
 		/**
 		 * Get Size of screen

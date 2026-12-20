@@ -135,7 +135,7 @@ public:
 
 	void Read(const tString& asName)
 	{
-		cBitmap *pBitmap = mpGfx->CopyFrameBufferToBitmap();
+		cBitmap *pBitmap = mScene.CreateBitmap(mpGfx);
 		mvPixels.assign(pBitmap->GetData(0,0)->mpData, pBitmap->GetData(0,0)->mpData + glSize*glSize*4);
 		hplDelete(pBitmap);
 		if(msFolder != "") Save(msFolder + "/" + msPrefix + asName + ".bmp");

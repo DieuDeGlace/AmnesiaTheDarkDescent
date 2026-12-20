@@ -655,7 +655,7 @@ layout(binding = 12) uniform sampler3D gProbeZ;
 
 layout(binding = 13, rgba8) readonly uniform image2D gDiffuseMap;
 layout(binding = 16, rgba8) readonly uniform image2D gSpecularMap;
-layout(binding = 17, rgba8) uniform image2D gAccumBuffer;
+layout(binding = 17, rgba16f) uniform image2D gAccumBuffer;
 layout(binding = 19, r32ui) readonly uniform uimage2D gShadowMap;
 layout(binding = 20) uniform sampler1D gFalloffMap;
 
@@ -754,7 +754,7 @@ void main()
 		}
 	}
 
-	//The buffer only has 8 bits, some noise hides the steps in dark gradients
+	//The screen only has 8 bits, some noise hides the steps in dark gradients
 	float fDither = fract(52.9829189 * fract(dot(vec2(vPixel), vec2(0.06711056, 0.00583715)))) - 0.5;
 	vec4 vAccum = imageLoad(gAccumBuffer, vPixel);
 	vAccum.rgb += max(vSum + fDither / 255.0, vec3(0.0));

@@ -105,14 +105,27 @@ Radeon PRO W6600:
 | 8 (default) | 0.15 ms | 0.15 ms | 0.42 ms |
 | 16 | 0.18 ms | 0.17 ms | 0.56 ms |
 | 32 | - | 0.21 ms | 0.85 ms |
+## Tone mapping
+
+On Vulkan the scene is drawn to a float buffer, so lights that add up to more than white are not cut off. At the end of the
+scene `impl/vulkan/VulkanToneMapping` (`GetToneMapping()`, NULL on OpenGL) brings them back with the curve from Uncharted 2 by
+John Hable. Post effects, HUD and menus come after that and are not changed.
+
+The colors of the game are made for the screen, so they are made linear before the curve. The exposure is set so that dark
+colors do not change: 0.1 -> 0.10, 0.2 -> 0.20, 0.3 -> 0.29, 0.5 -> 0.47, 0.7 -> 0.61, 1 -> 0.75, 2 -> 0.95, 3 -> 1.
+
+It takes 0.02 ms at 1920x1080. `ToneMapping="false"` under `Graphics` in `main_settings.cfg` turns it off, then bright light is
+cut off at white like in the original. There is no menu option. Gameplay light levels do not use the picture, so sanity is not changed.
+
 ## Tests
 
 - `VulkanRayTraceTest`: random rays against static triangles and moved, scaled and mirrored objects, compared with all
   triangles tested on the CPU.
 - `VulkanLightingTest [image folder]`: renders a room and checks brightness, shadows (moved and animated objects, strength,
   edges), color bleeding, stability, light leaks, the quality levels, and that hardware and software look the same.
+- `VulkanToneMappingTest`: dark colors stay the same, bright ones are not cut off, and blending to the float buffer.
 
-Both run in hardware and software with validation on.
+The first two run in hardware and software, all with validation on.
 
 ## Not done
 

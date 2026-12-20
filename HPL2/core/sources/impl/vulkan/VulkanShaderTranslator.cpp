@@ -942,6 +942,9 @@ namespace hpl {
 			{
 				tString sSrc = ctx.mbUsesFragColor ? tString("hplFragColor") : "hplFragData[" + cString::ToString(i) + "]";
 				sOut += "\thplOut" + cString::ToString(i) + " = " + sSrc + ";\n";
+
+				//Buffers with 8 bits do this before blending, float buffers do not and would get negative light. Values above one are kept.
+				sOut += "\tif(hpl_AlphaTest.w > 0.5) hplOut" + cString::ToString(i) + " = clamp(" + sSrc + ", vec4(0.0), vec4(65504.0, 65504.0, 65504.0, 1.0));\n";
 			}
 			sOut += "}\n";
 		}

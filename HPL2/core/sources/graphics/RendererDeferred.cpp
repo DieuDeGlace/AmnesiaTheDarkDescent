@@ -36,6 +36,7 @@
 #include "graphics/FrameBuffer.h"
 #include "graphics/Lighting.h"
 #include "graphics/AmbientOcclusion.h"
+#include "graphics/ToneMapping.h"
 #include "graphics/Mesh.h"
 #include "graphics/SubMesh.h"
 #include "graphics/ProgramComboManager.h"
@@ -320,9 +321,10 @@ namespace hpl {
 		}
 		
 		////////////////////////////////////
-		//Create Accumulation texture
+		//Create Accumulation texture. With tone mapping it must be able to have light brighter than white, also in the copies of it.
+		ePixelFormat accumFormat = mpLowLevelGraphics->GetToneMapping() ? ePixelFormat_RGBA16 : ePixelFormat_RGBA;
 		mpAccumBufferTexture = mpGraphics->CreateTexture("AccumBiffer",eTextureType_Rect,eTextureUsage_RenderTarget);
-		mpAccumBufferTexture->CreateFromRawData(cVector3l(mvScreenSize.x, mvScreenSize.y,0),ePixelFormat_RGBA, NULL);
+		mpAccumBufferTexture->CreateFromRawData(cVector3l(mvScreenSize.x, mvScreenSize.y,0),accumFormat, NULL);
 		mpAccumBufferTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
 
 		////////////////////////////////////
@@ -335,7 +337,7 @@ namespace hpl {
 
 		////////////////////////////////////
 		//Create Refraction texture
-		mpRefractionTexture = mpGraphics->GetTempFrameBuffer(mvScreenSize,ePixelFormat_RGBA,0)->GetColorBuffer(0)->ToTexture();
+		mpRefractionTexture = mpGraphics->GetTempFrameBuffer(mvScreenSize,accumFormat,0)->GetColorBuffer(0)->ToTexture();
 		mpRefractionTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
 
 		////////////////////////////////////
@@ -631,7 +633,7 @@ namespace hpl {
 
 			// Textures
 			mpEdgeSmooth_LinearDepthTexture = CreateRenderTexture("EdgeSmoothLinearDepth", mvScreenSize,ePixelFormat_RGB16);
-			mpEdgeSmooth_TempAccum = mpGraphics->GetTempFrameBuffer(mvScreenSize,ePixelFormat_RGBA,0)->GetColorBuffer(0)->ToTexture();
+			mpEdgeSmooth_TempAccum = mpGraphics->GetTempFrameBuffer(mvScreenSize,accumFormat,0)->GetColorBuffer(0)->ToTexture();
 
 			//Frame buffers
 			mpEdgeSmooth_LinearDepthBuffer = mpGraphics->CreateFrameBuffer("EdgeSmoothLinearDepth");
@@ -957,6 +959,8 @@ namespace hpl {
 		RenderTranslucent();
 
 		RunCallback(eRendererMessage_PostTranslucent);
+
+		RenderToneMapping();
 
 		if(mbOcclusionTestLargeLights)
 			RetrieveAllLightOcclusionPair(false); //false = we do not stop and wait.
@@ -1961,6 +1965,21 @@ namespace hpl {
 
 		iTexture *pGBufferTextures[4] = { GetBufferTexture(0), GetBufferTexture(1), GetBufferTexture(2), mlNumOfGBufferTextures==4 ? GetBufferTexture(3) : NULL };
 		mpCurrentLighting->RenderFrame(frame, pGBufferTextures, mpLightingFalloffMap, mpAccumBuffer);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::RenderToneMapping()
+	{
+		//Reflections are part of the scene when they are used, so they get it there
+		iToneMapping *pToneMapping = mpLowLevelGraphics->GetToneMapping();
+		if(pToneMapping==NULL || mpCurrentSettings->mbIsReflection) return;
+
+		START_RENDER_PASS(ToneMapping);
+
+		pToneMapping->Render(mvRenderTargetSize, mpAccumBufferTexture);
+
+		END_RENDER_PASS();
 	}
 
 	//-----------------------------------------------------------------------
