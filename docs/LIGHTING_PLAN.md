@@ -77,6 +77,15 @@ of that still look like the original. So the picture (and only that) is lit in a
 
 `PhysicalLight="false"` under `Graphics` in `main_settings.cfg` turns it off.
 
+## Shadow maps and frame times
+
+Spot lights still use the shadow maps of the engine. A light keeps its map until something in it moves, but there was only 1 map
+for high resolution, so with more than one such light in view all were rendered every frame. The original maps have 83 of these
+lights and the Remastered mod 373. Now there are 24 high, 16 medium and 16 low resolution maps (about 60 MB).
+
+After each map the log has the average frame time, what the CPU waited for, the GPU time before, in and after the lighting, and how
+many shadow maps were rendered. Loading and time out of focus do not count, unlike in `Medium framerate` at the end.
+
 ## Settings
 
 Options menu, Graphics, Advanced. Applied without a restart.

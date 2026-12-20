@@ -366,11 +366,12 @@ namespace hpl {
 		if(mShadowMapResolution == eShadowMapResolution_Medium)		lStartSize = 1;
 		else if(mShadowMapResolution == eShadowMapResolution_Low)	lStartSize = 0;
 
-        for(int i=0; i<1; ++i)
+		//Each light keeps its map until something in it moves. With fewer maps than lights in view all are rendered every frame.
+        for(int i=0; i<24; ++i)
 			CreateAndAddShadowMap(eShadowMapResolution_High, vShadowSize[lStartSize + eShadowMapResolution_High],ePixelFormat_Depth16);
-		for(int i=0; i<4; ++i)
+		for(int i=0; i<16; ++i)
 			CreateAndAddShadowMap(eShadowMapResolution_Medium, vShadowSize[lStartSize + eShadowMapResolution_Medium],ePixelFormat_Depth16);
-		for(int i=0; i<6; ++i)
+		for(int i=0; i<16; ++i)
 			CreateAndAddShadowMap(eShadowMapResolution_Low, vShadowSize[lStartSize + eShadowMapResolution_Low],ePixelFormat_Depth16);
 		
 		
@@ -1995,6 +1996,7 @@ namespace hpl {
 		if(mpCurrentWorld->GetUniqueId() != mlLightingWorldId)
 		{
 			mlLightingWorldId = mpCurrentWorld->GetUniqueId();
+			LogShadowMapUse();
 
 			m_mapLightingIndices.clear();
 			std::vector<cLightingTriangle> vTriangles;

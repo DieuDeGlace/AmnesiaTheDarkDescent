@@ -367,6 +367,7 @@ namespace hpl {
 
 		////////////////////////////
 		// Geometry
+		mpGfx->WriteFrameTimer(eVulkanFrameTimer_LightingStart);
 		ReadTimers();
 		WriteTimer(cmd, 0);
 		if(mScene.Build(cmd)==false) return;
@@ -404,6 +405,7 @@ namespace hpl {
 		// Add the light to the screen
 		mComposePass.Dispatch(cmd, resources, GetGroupNum(aFrame.mlScreenWidth), GetGroupNum(aFrame.mlScreenHeight));
 		WriteTimer(cmd, 4);
+		mpGfx->WriteFrameTimer(eVulkanFrameTimer_LightingEnd);
 
 		mpGfx->FullBarrier();
 	}
@@ -687,6 +689,7 @@ namespace hpl {
 
 	void cVulkanLighting::LogTimers()
 	{
+		mpGfx->LogFrameTimes();
 		if(mlTimedFrames > 0)
 		{
 			Log(" Lighting GPU time, average of %d frames: geometry %.2f ms, probes %.2f ms, shadows %.2f ms, compose %.2f ms\n", mlTimedFrames,

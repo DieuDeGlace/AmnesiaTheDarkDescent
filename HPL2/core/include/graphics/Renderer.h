@@ -323,6 +323,7 @@ namespace hpl {
 		cShadowMapData* GetShadowMapData(eShadowMapResolution aResolution, iLight *apLight);
 		bool ShadowMapNeedsUpdate(iLight *apLight, cShadowMapData *apShadowData);
 		void DestroyShadowMaps();
+		void LogShadowMapUse();
 
 
         void RenderZObject(iRenderable *apObject, cFrustum *apCustomFrustum);
@@ -480,6 +481,10 @@ namespace hpl {
 		std::vector<cOcclusionQueryObject*> mvSortedOcclusionObjects;
 
 		std::vector<cShadowMapData*> mvShadowMapData[eShadowMapResolution_LastEnum];
+		int mlShadowMapWorldId;		//The world that the shadow maps were rendered in
+		int mlShadowMapUseCount;
+		int mlShadowMapUpdateCount;
+		int mlShadowMapFirstFrame;
 
 		float mfTempAlpha;
 

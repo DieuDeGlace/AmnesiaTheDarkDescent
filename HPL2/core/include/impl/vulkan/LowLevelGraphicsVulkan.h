@@ -182,6 +182,27 @@ namespace hpl {
 
 	//-----------------------------------------
 
+	enum eVulkanFrameTimer
+	{
+		eVulkanFrameTimer_Start,
+		eVulkanFrameTimer_LightingStart,
+		eVulkanFrameTimer_LightingEnd,
+		eVulkanFrameTimer_End,
+		eVulkanFrameTimer_LastEnum
+	};
+
+	enum eVulkanFrameWait
+	{
+		eVulkanFrameWait_Logic,			//From the last draw to the swap, the engine updates the game there
+		eVulkanFrameWait_NextFrame,		//From the swap to the next draw
+		eVulkanFrameWait_Query,			//Occlusion queries that are not done yet
+		eVulkanFrameWait_Fence,			//The GPU is still busy with an older frame
+		eVulkanFrameWait_Present,		//The swap chain, includes vsync
+		eVulkanFrameWait_LastEnum
+	};
+
+	//-----------------------------------------
+
 	class cLowLevelGraphicsVulkan : public iLowLevelGraphics
 	{
 	public:
@@ -407,6 +428,15 @@ namespace hpl {
 		bool GetQueryResult(int alSlot, unsigned int alFrameCount, unsigned int *apSampleCount);
 
 		/**
+		 * Writes the GPU time at a point in the frame. Only the first time in each frame counts.
+		 */
+		void WriteFrameTimer(eVulkanFrameTimer aTimer);
+		/**
+		 * Logs where the time of the frames since the last call went. Loading and time out of focus is not part of it.
+		 */
+		void LogFrameTimes();
+
+		/**
 		 * Draws with the current state. The index buffer may be NULL for non indexed draws.
 		 */
 		void Draw(	const cVulkanVertexInput& aInput, eVertexBufferDrawType aDrawType,
@@ -429,6 +459,11 @@ namespace hpl {
 		void BeginRenderingIfNeeded();
 		void OnNewCommandBuffer();
 		void ResetRingForFrame();
+
+		bool ReadQueryResult(int alSlot, unsigned int alFrameCount, unsigned int *apSampleCount);
+		void ReadFrameTimers();
+		void AddFrameTimes();
+		double GetTimeInMs();
 		bool CreateRingBlock(VkDeviceSize alSize, VkBuffer *apBuffer, void **apAlloc, unsigned char **apData);
 
 		VkPipeline GetPipeline(const cVulkanPipelineKey& aKey, cVulkanProgram *apProgram);
@@ -516,6 +551,21 @@ namespace hpl {
 		int mlQueryUsed;
 		int mlActiveQuery;		//Slot of the query between Begin and End, -1 if none
 		bool mbQueryPoolFullWarned;
+
+		////////////////////////////////
+		// Frame times
+		VkQueryPool mvFrameTimerPool[kVulkanMaxFramesInFlight];
+		int mvFrameTimersWritten[kVulkanMaxFramesInFlight];	//One bit for each timer
+		double mvFrameCpuTimes[eVulkanFrameWait_LastEnum];		//The current frame
+		double mvTotalCpuTimes[eVulkanFrameWait_LastEnum];
+		double mvTotalGpuTimes[eVulkanFrameTimer_LastEnum];
+		double mfTotalFrameTime;
+		double mfFrameEndTime;
+		double mfLastFlushTime;
+		double mfQueryWaitStart;
+		int mlTimedFrames;
+		int mlSlowFrames;
+		int mlGpuTimedFrames;
 
 		//Frame buffers created, to tell them when attachments are destroyed
 		std::vector<cVulkanFrameBuffer*> mvFrameBuffers;

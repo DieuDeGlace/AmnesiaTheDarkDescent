@@ -387,6 +387,11 @@ namespace hpl {
 
 	iRenderer::iRenderer(const tString& asName, cGraphics *apGraphics,cResources* apResources, int alNumOfProgramComboModes)
 	{
+		mlShadowMapWorldId = -1;
+		mlShadowMapUseCount = 0;
+		mlShadowMapUpdateCount = 0;
+		mlShadowMapFirstFrame = 0;
+
 		mpGraphics = apGraphics;
 		mpResources = apResources;
 
@@ -736,6 +741,18 @@ namespace hpl {
 	cShadowMapData* iRenderer::GetShadowMapData(eShadowMapResolution aResolution, iLight *apLight)
 	{
 		////////////////////////////
+		//The lights of the last world are gone, a new light might have the same address
+		if(mpCurrentWorld->GetUniqueId() != mlShadowMapWorldId)
+		{
+			mlShadowMapWorldId = mpCurrentWorld->GetUniqueId();
+			for(int res=0; res < eShadowMapResolution_LastEnum; ++res)
+			for(size_t i=0; i<mvShadowMapData[res].size(); ++i)
+			{
+				mvShadowMapData[res][i]->mCache.mpLight = NULL;
+			}
+		}
+
+		////////////////////////////
 		//If size is 1, then just return that one
 		if(mvShadowMapData[aResolution].size()==1) return mvShadowMapData[aResolution][0];
 
@@ -783,6 +800,9 @@ namespace hpl {
 
 	bool iRenderer::ShadowMapNeedsUpdate(iLight *apLight, cShadowMapData *apShadowData)
 	{
+		++mlShadowMapUseCount;
+		++mlShadowMapUpdateCount;
+
 		//Occlusion culling must always be updated!
 		if(apLight->GetOcclusionCullShadowCasters()) return true;
 
@@ -812,13 +832,39 @@ namespace hpl {
 		// If not valid, update data
 		if(bValid == false)
 		{
+			//The light only knows its last casters, so any map it has in another resolution is now too old
+			for(int res=0; res < eShadowMapResolution_LastEnum; ++res)
+			for(size_t i=0; i<mvShadowMapData[res].size(); ++i)
+			{
+				cShadowMapLightCache& otherCache = mvShadowMapData[res][i]->mCache;
+				if(otherCache.mpLight == apLight) otherCache.mpLight = NULL;
+			}
+
 			cacheData.SetFromLight(apLight);
 			apLight->SetShadowCasterCacheFromVec(mvShadowCasters);
+		}
+		else
+		{
+			--mlShadowMapUpdateCount;
 		}
 		
 		return bValid ? false : true;
 	}
 	
+	//-----------------------------------------------------------------------
+
+	void iRenderer::LogShadowMapUse()
+	{
+		const int lFrames = mlRenderFrameCount - mlShadowMapFirstFrame;
+		if(lFrames > 0 && mlShadowMapUseCount > 0)
+		{
+			Log(" Shadow maps: %.2f used and %.2f rendered each frame\n", (float)mlShadowMapUseCount / (float)lFrames, (float)mlShadowMapUpdateCount / (float)lFrames);
+		}
+		mlShadowMapUseCount = 0;
+		mlShadowMapUpdateCount = 0;
+		mlShadowMapFirstFrame = mlRenderFrameCount;
+	}
+
 	//-----------------------------------------------------------------------
 
 	void iRenderer::DestroyShadowMaps()
