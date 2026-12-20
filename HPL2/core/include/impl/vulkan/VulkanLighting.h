@@ -76,6 +76,7 @@ namespace hpl {
 		void BeginFrame();
 		void AddObject(const cLightingMesh& aMesh, const cMatrixf& a_mtxWorld, bool abCastShadows);
 		void AddLight(const cLightingLight& aLight);
+		void AddDirectLight(const cLightingLight& aLight);
 		void AddShadowLight(const cLightingLight& aLight);
 
 		void RenderFrame(	const cLightingFrame& aFrame, iTexture *apGBufferTextures[4],
@@ -120,7 +121,8 @@ namespace hpl {
 		bool mbFormatWarned;
 
 		cVulkanLightingScene mScene;
-		std::vector<cLightingLight> mvLights;
+		std::vector<cLightingLight> mvLights;			//Only for indirect light
+		std::vector<cLightingLight> mvDirectLights;
 		std::vector<cLightingLight> mvShadowLights;
 
 		cVulkanCompute mProbePass;

@@ -18,7 +18,7 @@
  */
 //Lighting benchmark: CPU and GPU time of the lighting layer in a synthetic hall at 1920x1080.
 //Nothing is shown on screen. Arguments, all optional: <lighting quality 0-3> <shadow quality 0-2> <shadow resolution 0-2>
-//<software rays 0-1> <radius of the lights in meters> <radius of the ring of flames in meters>
+//<software rays 0-1> <radius of the lights in meters> <radius of the ring of flames in meters> <physical light 0-1>
 
 #include "LightingTestScene.h"
 
@@ -48,6 +48,7 @@ int main(int argc, char *argv[])
 	if(argc > 2) settings.mShadowQuality = (eShadowMapQuality)atoi(argv[2]);
 	if(argc > 3) settings.mShadowResolution = (eShadowMapResolution)atoi(argv[3]);
 	if(argc > 4) settings.mbSoftwareRays = atoi(argv[4]) != 0;
+	if(argc > 7) settings.mbPhysicalLight = atoi(argv[7]) != 0;
 	pGfx->GetLighting()->SetSettings(settings);
 
 	cLightingTestScene scene;

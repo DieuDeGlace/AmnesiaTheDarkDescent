@@ -156,6 +156,11 @@ namespace hpl {
 		return cMath::MatrixMul(GetWorldMatrix(), mvShadowSourcePos);
 	}
 
+	cVector3f iLight::GetFlameWorldPosition(int alIdx)
+	{
+		return cMath::MatrixMul(GetWorldMatrix(), mvFlames[alIdx]);
+	}
+
 	//-----------------------------------------------------------------------
 
 	void iLight::SetDiffuseColor(cColor aColor)

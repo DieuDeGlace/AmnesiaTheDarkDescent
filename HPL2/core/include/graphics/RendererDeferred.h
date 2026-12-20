@@ -241,7 +241,9 @@ namespace hpl {
 		iLighting *mpCurrentLighting;				//NULL if not used in this rendering
 		iTexture *mpLightingFalloffMap;
 		unsigned int mlLightingWorldId;				//World that the static geometry was made from
-		std::vector<iLight*> mvLightingShadowLights;	//Lights with ray traced shadows this frame
+		std::vector<iLight*> mvLightingShadowLights;	//Lights that mpCurrentLighting draws this frame
+		bool mbPhysicalLight;						//See cLightingSettings, also set for reflections
+		std::map<unsigned int, std::vector<unsigned int> > m_mapLightingIndices;	//Triangles that are not cut out by the alpha texture, for each vertex buffer
 
 		////////////////
 		//Draw helpers

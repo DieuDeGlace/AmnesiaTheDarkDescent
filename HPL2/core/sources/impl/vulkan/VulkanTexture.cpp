@@ -155,6 +155,8 @@ namespace hpl {
 		mvAverageColor[0] = 0.5f;
 		mvAverageColor[1] = 0.5f;
 		mvAverageColor[2] = 0.5f;
+		mlAlphaMapWidth = 0;
+		mlAlphaMapHeight = 0;
 		mfTimeCount = 0;
 		mfTimeDir = 1;
 	}
@@ -170,44 +172,161 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	static bool ComputeBitmapAverageColor(cBitmap *apBmp, float afOut[3])
+	bool cVulkanTexture::IsOpaqueAt(float afU, float afV)
 	{
-		if(apBmp==NULL) return false;
-		cBitmapData *pData = apBmp->GetData(0,0);
-		if(pData==NULL || pData->mpData==NULL) return false;
+		if(mvAlphaMap.empty()) return true;
 
-		ePixelFormat format = apBmp->GetPixelFormat();
-		int lBpp = 0;
-		int lR = 0, lG = 1, lB = 2;
-		if(format == ePixelFormat_RGB)			{ lBpp = 3; }
-		else if(format == ePixelFormat_RGBA)	{ lBpp = 4; }
-		else if(format == ePixelFormat_BGR)		{ lBpp = 3; lR = 2; lB = 0; }
-		else if(format == ePixelFormat_BGRA)	{ lBpp = 4; lR = 2; lB = 0; }
-		else return false;
+		int lX = (int)((afU - floorf(afU)) * (float)mlAlphaMapWidth);
+		int lY = (int)((afV - floorf(afV)) * (float)mlAlphaMapHeight);
+		lX = cMath::Min(lX, mlAlphaMapWidth - 1);
+		lY = cMath::Min(lY, mlAlphaMapHeight - 1);
+		return mvAlphaMap[lY * mlAlphaMapWidth + lX] > 127;
+	}
 
-		int lPixels = apBmp->GetWidth() * apBmp->GetHeight();
-		if(lPixels <= 0) return false;
-		int lStep = lPixels / 4096;
-		if(lStep < 1) lStep = 1;
+	//-----------------------------------------------------------------------
 
-		double vSum[3] = { 0.0, 0.0, 0.0 };
-		int lCount = 0;
-		for(int i=0; i<lPixels; i+=lStep)
+	/**
+	 * Decodes a 4x4 block of a compressed texture to RGBA
+	 */
+	static void DecodeBlock(const unsigned char *apBlock, ePixelFormat aFormat, unsigned char *apDest)
+	{
+		////////////////////////////
+		// Color, the last 8 bytes
+		const unsigned char *pColor = aFormat == ePixelFormat_DXT1 ? apBlock : apBlock + 8;
+		int vEnds[2];
+		int vColors[4][4];
+		for(int i=0; i<2; ++i)
 		{
-			const unsigned char *pPix = pData->mpData + (size_t)i * (size_t)lBpp;
-			if((size_t)(i * lBpp + lBpp) > (size_t)pData->mlSize) break;
-			vSum[0] += pPix[lR] / 255.0;
-			vSum[1] += pPix[lG] / 255.0;
-			vSum[2] += pPix[lB] / 255.0;
-			++lCount;
+			vEnds[i] = pColor[i*2] | (pColor[i*2 + 1] << 8);
+			vColors[i][0] = ((vEnds[i] >> 11) & 31) * 255 / 31;
+			vColors[i][1] = ((vEnds[i] >> 5) & 63) * 255 / 63;
+			vColors[i][2] = (vEnds[i] & 31) * 255 / 31;
+			vColors[i][3] = 255;
 		}
-		if(lCount <= 0) return false;
+		const bool bHole = aFormat == ePixelFormat_DXT1 && vEnds[0] <= vEnds[1];
+		for(int i=0; i<3; ++i)
+		{
+			vColors[2][i] = bHole ? (vColors[0][i] + vColors[1][i]) / 2 : (vColors[0][i]*2 + vColors[1][i]) / 3;
+			vColors[3][i] = bHole ? 0 : (vColors[0][i] + vColors[1][i]*2) / 3;
+		}
+		vColors[2][3] = 255;
+		vColors[3][3] = bHole ? 0 : 255;
 
-		afOut[0] = (float)(vSum[0] / (double)lCount);
-		afOut[1] = (float)(vSum[1] / (double)lCount);
-		afOut[2] = (float)(vSum[2] / (double)lCount);
+		for(int i=0; i<16; ++i)
+		{
+			const int *pSrc = vColors[(pColor[4 + i/4] >> ((i%4)*2)) & 3];
+			for(int c=0; c<4; ++c) apDest[i*4 + c] = (unsigned char)pSrc[c];
+		}
+
+		////////////////////////////
+		// Alpha, the first 8 bytes
+		if(aFormat == ePixelFormat_DXT3)
+		{
+			for(int i=0; i<16; ++i) apDest[i*4 + 3] = (unsigned char)(((apBlock[i/2] >> ((i%2)*4)) & 15) * 17);
+		}
+		else if(aFormat == ePixelFormat_DXT5)
+		{
+			const int lA0 = apBlock[0], lA1 = apBlock[1];
+			int vAlpha[8] = { lA0, lA1, 0, 0, 0, 0, 0, 255 };
+			if(lA0 > lA1)	for(int i=1; i<7; ++i) vAlpha[i+1] = (lA0*(7-i) + lA1*i) / 7;
+			else			for(int i=1; i<5; ++i) vAlpha[i+1] = (lA0*(5-i) + lA1*i) / 5;
+
+			unsigned long long lIndices = 0;
+			for(int i=0; i<6; ++i) lIndices |= (unsigned long long)apBlock[2+i] << (i*8);
+			for(int i=0; i<16; ++i) apDest[i*4 + 3] = (unsigned char)vAlpha[(lIndices >> (i*3)) & 7];
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	/**
+	 * Gets a RGBA copy of the picture that is at most alMaxSize pixels wide and high
+	 */
+	static bool GetSmallPicture(cBitmap *apBmp, int alMaxSize, std::vector<unsigned char>& avPixels, int *apWidth, int *apHeight)
+	{
+		const ePixelFormat format = apBmp->GetPixelFormat();
+		int lWidth = apBmp->GetWidth();
+		int lHeight = cMath::Max(apBmp->GetHeight(), 1);
+		int lMipMap = 0;
+		while((lWidth > alMaxSize || lHeight > alMaxSize) && lMipMap+1 < apBmp->GetNumOfMipMaps())
+		{
+			lWidth = cMath::Max(lWidth/2, 1);
+			lHeight = cMath::Max(lHeight/2, 1);
+			++lMipMap;
+		}
+
+		cBitmapData *pData = apBmp->GetData(0, lMipMap);
+		if(pData==NULL || pData->mpData==NULL || lWidth < 1) return false;
+
+		//Without mipmaps some of the pixels are skipped
+		int lStep = 1;
+		while(lWidth/lStep > alMaxSize || lHeight/lStep > alMaxSize) lStep *= 2;
+		*apWidth = cMath::Max(lWidth/lStep, 1);
+		*apHeight = cMath::Max(lHeight/lStep, 1);
+		avPixels.resize(*apWidth * *apHeight * 4);
+
+		const bool bCompressed = format == ePixelFormat_DXT1 || format == ePixelFormat_DXT3 || format == ePixelFormat_DXT5;
+		const int lBlockSize = format == ePixelFormat_DXT1 ? 8 : 16;
+		const int lChannels = GetChannelsInPixelFormat(format);
+		const bool bBlueFirst = format == ePixelFormat_BGR || format == ePixelFormat_BGRA;
+		const bool bColor = bBlueFirst || format == ePixelFormat_RGB || format == ePixelFormat_RGBA;
+		if(bCompressed==false && bColor==false && format != ePixelFormat_Alpha) return false;
+
+		const size_t lDataSize = bCompressed ?	(size_t)((lWidth+3)/4) * ((lHeight+3)/4) * lBlockSize :
+												(size_t)lWidth * lHeight * lChannels;
+		if((size_t)pData->mlSize < lDataSize) return false;
+
+		unsigned char vBlock[16*4];
+		for(int y=0; y<*apHeight; ++y)
+		for(int x=0; x<*apWidth; ++x)
+		{
+			const int lX = x*lStep, lY = y*lStep;
+			unsigned char *pDest = &avPixels[(y * *apWidth + x)*4];
+			if(bCompressed)
+			{
+				if(lStep > 1 || x%4 == 0) DecodeBlock(pData->mpData + (size_t)((lY/4) * ((lWidth+3)/4) + lX/4) * lBlockSize, format, vBlock);
+				memcpy(pDest, &vBlock[((lY%4)*4 + lX%4)*4], 4);
+				continue;
+			}
+
+			const unsigned char *pSrc = pData->mpData + (size_t)(lY*lWidth + lX) * lChannels;
+			for(int c=0; c<3; ++c) pDest[c] = bColor ? pSrc[bBlueFirst ? 2-c : c] : 0;
+			pDest[3] = lChannels == 4 ? pSrc[3] : (bColor ? 255 : pSrc[0]);
+		}
 		return true;
 	}
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanTexture::SetupRayData(cBitmap *apBmp)
+	{
+		mbHasAverageColor = false;
+		mvAlphaMap.clear();
+		if(mType != eTextureType_2D || mUsage == eTextureUsage_RenderTarget) return;
+
+		std::vector<unsigned char> vPixels;
+		int lWidth, lHeight;
+		if(GetSmallPicture(apBmp, 128, vPixels, &lWidth, &lHeight)==false) return;
+
+		const int lPixels = lWidth * lHeight;
+		double vSum[3] = { 0, 0, 0 };
+		bool bOpaque = true;
+		for(int i=0; i<lPixels; ++i)
+		{
+			for(int c=0; c<3; ++c) vSum[c] += vPixels[i*4 + c];
+			if(vPixels[i*4 + 3] <= 127) bOpaque = false;
+		}
+		for(int c=0; c<3; ++c) mvAverageColor[c] = (float)(vSum[c] / (255.0 * lPixels));
+		mbHasAverageColor = true;
+
+		if(bOpaque) return;
+		mlAlphaMapWidth = lWidth;
+		mlAlphaMapHeight = lHeight;
+		mvAlphaMap.resize(lPixels);
+		for(int i=0; i<lPixels; ++i) mvAlphaMap[i] = vPixels[i*4 + 3];
+	}
+
+	//-----------------------------------------------------------------------
 
 	cVulkanTexture::~cVulkanTexture()
 	{
@@ -748,17 +867,8 @@ namespace hpl {
 		mPixelFormat = format;
 		mbIsCompressed = PixelFormatIsCompressed(format);
 
-		if(alIdx==0 && mbIsCompressed==false)
-		{
-			float vAvg[3];
-			if(ComputeBitmapAverageColor(apBmp, vAvg))
-			{
-				mvAverageColor[0] = vAvg[0];
-				mvAverageColor[1] = vAvg[1];
-				mvAverageColor[2] = vAvg[2];
-				mbHasAverageColor = true;
-			}
-		}
+		if(alIdx==0) SetupRayData(apBmp);
+
 		if(mvSize.x<1) mvSize.x=1;
 		if(mvSize.y<1) mvSize.y=1;
 		if(mvSize.z<1) mvSize.z=1;

@@ -60,6 +60,7 @@ public:
 	int mlShadowQuality;
 	int mlShadowRes;
 	int mlLightingQuality; //eLightingQuality
+	bool mbPhysicalLight; //Only in the config file
 	bool mbToneMapping; //Only in the config file
 	float mfToneMappingWhite; //Only in the config file
 

@@ -68,20 +68,48 @@ layout(std140, row_major, binding = 0) uniform cFrame
 	ivec4 vScreen;			//xy size, z shadow scale, w shadow rays for each light
 	ivec4 vShadowSize;		//xy size, z if shadows are soft, w if there is a specular texture
 	ivec4 vProbeBase;		//xyz cell of the first probe, w rays for each probe
-	ivec4 vProbeDims;		//xyz number of probes
-	vec4 vProbeParams;		//x distance between probes
+	ivec4 vProbeDims;		//xyz number of probes, w lights that are drawn here
+	vec4 vProbeParams;		//x distance between probes, y 1 if light is physical, z strength of the indirect light
 	ivec4 vCounts;			//x shadow lights, y all lights, z instances, w frame
 } gFrame;
 
-//The lights with ray traced shadows are first
+//The lights with ray traced shadows are first, then the others that are drawn here
 layout(std430, binding = 1) readonly buffer cLights { cLight gvLights[]; };
 
 const int kLightType_Spot = 1;
 const int kLightType_Box = 2;
 const int kLightType_Directional = 3;
+const int kLightType_Flame = 4;
 
 const float kPi = 3.14159265;
 const float kGoldenAngle = 2.39996323;
+
+//////////////////////////////////////////////////
+// Physical light. Colors are made for the screen, light can only be added up in linear space.
+
+bool IsPhysical()
+{
+	return gFrame.vProbeParams.y > 0.5;
+}
+
+vec3 ToLinear(vec3 avColor)
+{
+	return pow(max(avColor, vec3(0.0)), vec3(2.2));
+}
+
+//Inverse square, reaches zero at the radius. A flame has some size, so it does not go to infinity.
+float GetFlameFalloff(float afDistSqr, float afRadius)
+{
+	float fPart = afDistSqr / (afRadius * afRadius);
+	float fEdge = max(1.0 - fPart * fPart, 0.0);
+	return fEdge * fEdge / (afDistSqr + 0.01);
+}
+
+//Far from a flame there is too little light for anyone to see the shadow
+float GetFlameShadowStrength(vec3 avLight)
+{
+	return smoothstep(0.0015, 0.004, max(avLight.r, max(avLight.g, avLight.b)));
+}
 )GLSL";
 
 	//-----------------------------------------
@@ -357,6 +385,12 @@ vec3 GetUnshadowedLight(cLight aLight, vec3 avPos, vec3 avNormal)
 	if(fDistSqr >= fRadiusSqr) return vec3(0.0);
 
 	vToLight *= inversesqrt(max(fDistSqr, 1e-8));
+	if(int(aLight.vParams.y) == kLightType_Flame)
+	{
+		//Very bright spots next to the flame are noise to the probes
+		return min(aLight.vDiffuse.rgb * GetFlameFalloff(fDistSqr, aLight.vPosRadius.w), vec3(2.0)) * max(dot(avNormal, vToLight), 0.0);
+	}
+
 	float fFalloff = 1.0 - fDistSqr / fRadiusSqr;
 	float fLight = max(dot(avNormal, vToLight), 0.0) * fFalloff * fFalloff;
 	if(int(aLight.vParams.y) == kLightType_Spot)
@@ -365,7 +399,7 @@ vec3 GetUnshadowedLight(cLight aLight, vec3 avPos, vec3 avNormal)
 		float fEdge = clamp((dot(-vToLight, aLight.vDirHalfAngle.xyz) - fCosHalf) / max(1.0 - fCosHalf, 0.0001), 0.0, 1.0);
 		fLight *= fEdge * fEdge;
 	}
-	return aLight.vDiffuse.rgb * fLight;
+	return IsPhysical() ? ToLinear(aLight.vDiffuse.rgb * fLight) : aLight.vDiffuse.rgb * fLight;
 }
 
 //All lights are added up, but only one shadow ray is traced. A light is picked as often as its share of the total,
@@ -383,13 +417,14 @@ vec3 GetDirectLight(vec3 avPos, vec3 avNormal)
 		if(lType == kLightType_Directional) continue;
 		if(lType == kLightType_Box)
 		{
-			if(all(lessThan(abs(avPos - gvLights[i].vPosRadius.xyz), gvLights[i].vBoxExtents.xyz * 0.5))) vAmbient += gvLights[i].vDiffuse.rgb;
+			if(all(lessThan(abs(avPos - gvLights[i].vPosRadius.xyz), gvLights[i].vBoxExtents.xyz * 0.5)))
+				vAmbient += IsPhysical() ? ToLinear(gvLights[i].vDiffuse.rgb) : gvLights[i].vDiffuse.rgb;
 			continue;
 		}
 
 		vec3 vLight = GetUnshadowedLight(gvLights[i], avPos, avNormal);
 		float fWeight = GetLuminance(vLight);
-		if(fWeight <= 0.0001) continue;
+		if(fWeight <= 0.00001) continue;
 
 		fTotalWeight += fWeight;
 		if(GetRandom() * fTotalWeight <= fWeight)
@@ -447,6 +482,7 @@ void main()
 			continue;
 		}
 
+		if(IsPhysical()) vAlbedo = ToLinear(vAlbedo);
 		vec3 vLight = GetDirectLight(vPos + vDir * hit.fT, vNormal) * vAlbedo;
 		vSum0.rgb += vLight;
 		vSumX.rgb += vLight * vDir.x;
@@ -511,12 +547,12 @@ void main()
 
 	//-----------------------------------------
 
-	//Traces shadow rays to each shadow light. 4 bits for each light with how much of it is seen.
+	//Traces shadow rays to each shadow light. 4 bits for each light with how much of it is seen, 8 lights in each channel.
 	static const char *gpLightingShadowPass =
 R"GLSL(
 layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(binding = 18, r32ui) writeonly uniform uimage2D gShadowMap;
+layout(binding = 18, rg32ui) writeonly uniform uimage2D gShadowMap;
 
 //Spreads the 16 patterns so that any 4x4 pixels have one of each
 int GetPattern(ivec2 avPixel)
@@ -545,7 +581,7 @@ void main()
 
 	int lRays = gFrame.vScreen.w;
 	int lPattern = GetPattern(vPixel);
-	uint lVisible = 0xFFFFFFFFu;
+	uvec2 vVisible = uvec2(0xFFFFFFFFu);
 	for(int i = 0; i < gFrame.vCounts.x; ++i)
 	{
 		cLight light = gvLights[i];
@@ -554,8 +590,15 @@ void main()
 		if(fDistSqr >= light.vPosRadius.w * light.vPosRadius.w || dot(vToLight, vNormal) <= 0.0) continue;
 
 		//Too weak to be seen, with or without a shadow
-		float fStrongest = max(max(light.vDiffuse.r, light.vDiffuse.g), max(light.vDiffuse.b, light.vDiffuse.a));
-		if(fStrongest * light.vParams.z * (1.0 - fDistSqr / (light.vPosRadius.w * light.vPosRadius.w)) < 0.002) continue;
+		if(int(light.vParams.y) == kLightType_Flame)
+		{
+			if(light.vParams.z * GetFlameShadowStrength(light.vDiffuse.rgb * GetFlameFalloff(fDistSqr, light.vPosRadius.w)) <= 0.0) continue;
+		}
+		else
+		{
+			float fStrongest = max(max(light.vDiffuse.r, light.vDiffuse.g), max(light.vDiffuse.b, light.vDiffuse.a));
+			if(fStrongest * light.vParams.z * (1.0 - fDistSqr / (light.vPosRadius.w * light.vPosRadius.w)) < 0.002) continue;
+		}
 
 		////////////////////////////
 		// Points on a disk that faces the surface, as large as the light source.
@@ -581,9 +624,10 @@ void main()
 			vec3 vLightPos = light.vShadowSource.xyz + (vSide * vCircle.x + vUp * vCircle.y) * fRadius + vec3(vCircle.x, 0.0, vCircle.y) * fRing;
 			if(IsLightVisible(vRayPos, vLightPos, fClearance)) ++lSeen;
 		}
-		lVisible = bitfieldInsert(lVisible, uint(lSeen * 15 / lTraced), i * 4, 4);
+		vVisible[i >> 3] = bitfieldInsert(vVisible[i >> 3], uint(lSeen * 15 / lTraced), (i & 7) * 4, 4);
 	}
-	imageStore(gShadowMap, vPixel, uvec4(lVisible));
+
+	imageStore(gShadowMap, vPixel, uvec4(vVisible, 0u, 0u));
 }
 )GLSL";
 
@@ -594,8 +638,8 @@ void main()
 R"GLSL(
 layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(binding = 18, r32ui) readonly uniform uimage2D gShadowMap;
-layout(binding = 19, r32ui) writeonly uniform uimage2D gFilteredShadowMap;
+layout(binding = 18, rg32ui) readonly uniform uimage2D gShadowMap;
+layout(binding = 19, rg32ui) writeonly uniform uimage2D gFilteredShadowMap;
 
 void main()
 {
@@ -604,17 +648,19 @@ void main()
 
 	ivec2 vScreenPixel = ShadowToScreen(vPixel);
 	float fDepth = GetDepth(vScreenPixel);
-	uint lCenter = imageLoad(gShadowMap, vPixel).r;
+	uvec2 vCenter = imageLoad(gShadowMap, vPixel).rg;
 	if(fDepth <= 0.0001)
 	{
-		imageStore(gFilteredShadowMap, vPixel, uvec4(lCenter));
+		imageStore(gFilteredShadowMap, vPixel, uvec4(vCenter, 0u, 0u));
 		return;
 	}
 	vec3 vPos = GetViewPos(vScreenPixel, fDepth);
 	vec3 vNormal = GetViewNormal(vScreenPixel);
 
 	//Two lights are added up in each value, 16 bits is more than enough
-	uvec4 vSum = uvec4(0u);
+	const uvec4 vShift = uvec4(0u, 4u, 8u, 12u);
+	uvec4 vSum0 = uvec4(0u);
+	uvec4 vSum1 = uvec4(0u);
 	uint lCount = 0u;
 	for(int y = -2; y < 2; ++y)
 	for(int x = -2; x < 2; ++x)
@@ -623,20 +669,21 @@ void main()
 		ivec2 vSampleScreen = ShadowToScreen(vSample);
 		if(IsSameSurface(vPos, vNormal, GetViewPos(vSampleScreen, GetDepth(vSampleScreen))) == false) continue;
 
-		uint lValue = imageLoad(gShadowMap, vSample).r;
-		vSum += (uvec4(lValue) >> uvec4(0u, 4u, 8u, 12u)) & 0x000F000Fu;
+		uvec2 vValue = imageLoad(gShadowMap, vSample).rg;
+		vSum0 += (uvec4(vValue.x) >> vShift) & 0x000F000Fu;
+		vSum1 += (uvec4(vValue.y) >> vShift) & 0x000F000Fu;
 		++lCount;
 	}
 	if(lCount == 0u)
 	{
-		imageStore(gFilteredShadowMap, vPixel, uvec4(lCenter));
+		imageStore(gFilteredShadowMap, vPixel, uvec4(vCenter, 0u, 0u));
 		return;
 	}
 
-	uvec4 vLow = ((vSum & 0xFFFFu) + lCount / 2u) / lCount;
-	uvec4 vHigh = ((vSum >> 16) + lCount / 2u) / lCount;
-	uvec4 vBoth = (vLow | (vHigh << 16)) << uvec4(0u, 4u, 8u, 12u);
-	imageStore(gFilteredShadowMap, vPixel, uvec4(vBoth.x | vBoth.y | vBoth.z | vBoth.w));
+	uvec4 vBoth0 = ((((vSum0 & 0xFFFFu) + lCount / 2u) / lCount) | ((((vSum0 >> 16) + lCount / 2u) / lCount) << 16)) << vShift;
+	uvec4 vBoth1 = ((((vSum1 & 0xFFFFu) + lCount / 2u) / lCount) | ((((vSum1 >> 16) + lCount / 2u) / lCount) << 16)) << vShift;
+	imageStore(gFilteredShadowMap, vPixel, uvec4(	vBoth0.x | vBoth0.y | vBoth0.z | vBoth0.w,
+													vBoth1.x | vBoth1.y | vBoth1.z | vBoth1.w, 0u, 0u));
 }
 )GLSL";
 
@@ -656,7 +703,7 @@ layout(binding = 12) uniform sampler3D gProbeZ;
 layout(binding = 13, rgba8) readonly uniform image2D gDiffuseMap;
 layout(binding = 16, rgba8) readonly uniform image2D gSpecularMap;
 layout(binding = 17, rgba16f) uniform image2D gAccumBuffer;
-layout(binding = 19, r32ui) readonly uniform uimage2D gShadowMap;
+layout(binding = 19, rg32ui) readonly uniform uimage2D gShadowMap;
 layout(binding = 20) uniform sampler1D gFalloffMap;
 
 vec3 GetIndirectLight(vec3 avPos, vec3 avNormal, vec3 avToCamera)
@@ -684,11 +731,12 @@ vec3 GetIndirectLight(vec3 avPos, vec3 avNormal, vec3 avToCamera)
 }
 
 //The shadow map pixels around a pixel and how much of each to use
-void GetShadowSamples(ivec2 avPixel, vec3 avViewPos, vec3 avViewNormal, out uvec4 avShadows, out vec4 avWeights)
+void GetShadowSamples(ivec2 avPixel, vec3 avViewPos, vec3 avViewNormal, out uvec2 avShadows[4], out vec4 avWeights)
 {
 	if(gFrame.vScreen.z == 1)
 	{
-		avShadows = uvec4(imageLoad(gShadowMap, avPixel).r);
+		for(int i = 0; i < 4; ++i) avShadows[i] = uvec2(0u);
+		avShadows[0] = imageLoad(gShadowMap, avPixel).rg;
 		avWeights = vec4(1.0, 0.0, 0.0, 0.0);
 		return;
 	}
@@ -701,7 +749,7 @@ void GetShadowSamples(ivec2 avPixel, vec3 avViewPos, vec3 avViewNormal, out uvec
 	{
 		ivec2 vSample = clamp(vBase + ivec2(i & 1, i >> 1), ivec2(0), gFrame.vShadowSize.xy - 1);
 		ivec2 vSampleScreen = ShadowToScreen(vSample);
-		avShadows[i] = imageLoad(gShadowMap, vSample).r;
+		avShadows[i] = imageLoad(gShadowMap, vSample).rg;
 		if(IsSameSurface(avViewPos, avViewNormal, GetViewPos(vSampleScreen, GetDepth(vSampleScreen))) == false) avWeights[i] *= 0.001;
 	}
 	avWeights /= avWeights.x + avWeights.y + avWeights.z + avWeights.w;
@@ -722,42 +770,60 @@ void main()
 	vec3 vNormal = mat3(gFrame.mtxInvView) * vViewNormal;
 	vec3 vToCamera = normalize(gFrame.vCameraPos.xyz - vPos);
 
-	vec3 vSum = vAlbedo * GetIndirectLight(vPos, vNormal, vToCamera);
+	const bool bPhysical = IsPhysical();
+	vec3 vLinearAlbedo = ToLinear(vAlbedo);
+	vec3 vSum = (bPhysical ? vLinearAlbedo : vAlbedo) * GetIndirectLight(vPos, vNormal, vToCamera) * gFrame.vProbeParams.z;
 
 	////////////////////////////
-	// Lights with ray traced shadows, the same as a point light in the deferred renderer
-	if(gFrame.vCounts.x > 0)
+	// Lights that the deferred renderer has skipped. Point lights look the same as there.
+	if(gFrame.vProbeDims.w > 0)
 	{
 		vec2 vSpecular = gFrame.vShadowSize.w != 0 ? imageLoad(gSpecularMap, vPixel).xy : vec2(imageLoad(gNormalMap, vPixel).w, imageLoad(gDepthMap, vPixel).w);
 		float fSpecularPower = exp2(vSpecular.y * 10.0) + 1.0;
 
-		uvec4 vShadows;
+		uvec2 vShadows[4];
 		vec4 vWeights;
-		GetShadowSamples(vPixel, vViewPos, vViewNormal, vShadows, vWeights);
+		if(gFrame.vCounts.x > 0) GetShadowSamples(vPixel, vViewPos, vViewNormal, vShadows, vWeights);
 
-		for(int i = 0; i < gFrame.vCounts.x; ++i)
+		for(int i = 0; i < gFrame.vProbeDims.w; ++i)
 		{
 			cLight light = gvLights[i];
 			vec3 vToLight = light.vPosRadius.xyz - vPos;
 			float fDistSqr = dot(vToLight, vToLight);
 			float fRadiusSqr = light.vPosRadius.w * light.vPosRadius.w;
 			if(fDistSqr >= fRadiusSqr) continue;
-
 			vToLight *= inversesqrt(max(fDistSqr, 1e-8));
-			float fVisible = dot(vec4((vShadows >> (i * 4)) & 15u), vWeights) / 15.0;
-			float fLight = textureLod(gFalloffMap, fDistSqr / fRadiusSqr, 0.0).r * mix(1.0, fVisible, light.vParams.z);
+
+			const bool bFlame = int(light.vParams.y) == kLightType_Flame;
+			float fLight = bFlame ? GetFlameFalloff(fDistSqr, light.vPosRadius.w) : textureLod(gFalloffMap, fDistSqr / fRadiusSqr, 0.0).r;
+			if(i < gFrame.vCounts.x)
+			{
+				float fVisible = 0.0;
+				for(int j = 0; j < 4; ++j) fVisible += float((vShadows[j][i >> 3] >> ((i & 7) * 4)) & 15u) * vWeights[j];
+				float fStrength = bFlame ? light.vParams.z * GetFlameShadowStrength(light.vDiffuse.rgb * fLight) : light.vParams.z;
+				fLight *= mix(1.0, fVisible / 15.0, fStrength);
+			}
 			if(fLight <= 0.0001) continue;
 
+			float fDiffuse = max(dot(vNormal, vToLight), 0.0);
 			vec3 vHalf = normalize(vToLight + vToCamera);
 			float fSpecular = light.vDiffuse.a * vSpecular.x * pow(clamp(dot(vHalf, vNormal), 0.0, 1.0), fSpecularPower);
-			vSum += light.vDiffuse.rgb * (vAlbedo * max(dot(vNormal, vToLight), 0.0) + fSpecular) * fLight;
+			if(bFlame)
+			{
+				vSum += light.vDiffuse.rgb * (vLinearAlbedo * fDiffuse + pow(fSpecular, 2.2)) * fLight;
+				continue;
+			}
+
+			vec3 vLight = light.vDiffuse.rgb * (vAlbedo * fDiffuse + fSpecular) * fLight;
+			vSum += bPhysical ? ToLinear(vLight) : vLight;
 		}
 	}
 
 	//The screen only has 8 bits, some noise hides the steps in dark gradients
 	float fDither = fract(52.9829189 * fract(dot(vec2(vPixel), vec2(0.06711056, 0.00583715)))) - 0.5;
 	vec4 vAccum = imageLoad(gAccumBuffer, vPixel);
-	vAccum.rgb += max(vSum + fDither / 255.0, vec3(0.0));
+	vec3 vAdded = bPhysical ? pow(ToLinear(vAccum.rgb) + vSum, vec3(1.0 / 2.2)) - vAccum.rgb : vSum;
+	vAccum.rgb += max(vAdded + fDither / 255.0, vec3(0.0));
 	imageStore(gAccumBuffer, vPixel, vAccum);
 }
 )GLSL";

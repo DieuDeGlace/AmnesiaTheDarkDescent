@@ -265,12 +265,21 @@ public:
 		}
 
 		////////////////////////////
-		// Lights, 8 of them with shadows
+		// Lights, 8 of them with shadows. With physical light all are flames and 16 have shadows.
+		const bool bPhysical = pLighting->GetSettings().mbPhysicalLight;
 		for(size_t i=0; i<mvLights.size(); ++i)
 		{
 			cLightingLight light = mvLights[i];
 			int lX = (int)i/6, lZ = (int)i%6;
-			if(lX>=1 && lX<=4 && lZ>=3 && lZ<=4)
+			if(bPhysical)
+			{
+				light.mvPositionRadius[3] *= 1.6f;
+				light.mvParams[1] = (float)eLightingLightType_Flame;
+				light.mvParams[2] = 1;
+				if(lX>=1 && lX<=4 && lZ>=2)	pLighting->AddShadowLight(light);
+				else						pLighting->AddDirectLight(light);
+			}
+			else if(lX>=1 && lX<=4 && lZ>=3 && lZ<=4)
 			{
 				light.mvParams[0] = 0.1f;
 				light.mvParams[2] = 1;

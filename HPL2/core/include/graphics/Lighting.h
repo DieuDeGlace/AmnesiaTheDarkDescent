@@ -39,6 +39,7 @@ namespace hpl {
 		eLightingLightType_Spot,
 		eLightingLightType_Box,
 		eLightingLightType_Directional,
+		eLightingLightType_Flame,		//Point light with inverse square falloff, only used with physical light
 	};
 
 	enum eLightingQuality
@@ -56,12 +57,13 @@ namespace hpl {
 	{
 	public:
 		cLightingSettings() :	mQuality(eLightingQuality_Medium), mbShadows(true), mShadowQuality(eShadowMapQuality_Medium),
-								mShadowResolution(eShadowMapResolution_High), mbSoftwareRays(false) {}
+								mShadowResolution(eShadowMapResolution_High), mbPhysicalLight(true), mbSoftwareRays(false) {}
 
 		eLightingQuality mQuality;					//Indirect light: size of the probe grid, number of rays and screen resolution
 		bool mbShadows;								//If there are any ray traced shadows
 		eShadowMapQuality mShadowQuality;			//Edges of the ray traced shadows: hard, soft or soft with more rays
 		eShadowMapResolution mShadowResolution;		//Screen resolution the shadow rays are traced in
+		bool mbPhysicalLight;						//Light comes from the flames of lamps and is added up in linear space. Lights that fake indirect light are toned down.
 		bool mbSoftwareRays;						//Do not use ray tracing hardware even if there is any
 	};
 
@@ -76,7 +78,7 @@ namespace hpl {
 	public:
 		float mvPositionRadius[4];		//xyz world position, w radius
 		float mvDirectionHalfAngle[4];	//xyz normalized direction, w cos(half FOV) for spots
-		float mvDiffuse[4];				//rgba diffuse color
+		float mvDiffuse[4];				//rgba diffuse color. For flames rgb is linear and the light at a distance of one meter
 		float mvParams[4];				//x source radius, y eLightingLightType, z shadow strength 0-1 (only used by AddShadowLight), w radius of the ring around mvShadowSource
 		float mvBoxExtents[4];			//xyz size of box lights
 		float mvShadowSource[4];		//xyz world position that shadows are cast from, w distance from it where nothing casts shadows
@@ -138,7 +140,7 @@ namespace hpl {
 	 * Ray traced lighting on top of the deferred renderer: indirect light and shadows for point lights.
 	 * iLowLevelGraphics::GetLighting returns NULL when the backend has none (OpenGL).
 	 *
-	 * Each frame: BeginFrame, then AddObject, AddLight and AddShadowLight for all that is in range,
+	 * Each frame: BeginFrame, then AddObject, AddLight, AddDirectLight and AddShadowLight for all that is in range,
 	 * and RenderFrame when the other lights are in the accumulation buffer.
 	 */
 	class iLighting
@@ -178,7 +180,11 @@ namespace hpl {
 		 */
 		virtual void AddLight(const cLightingLight& aLight) = 0;
 		/**
-		 * A point light drawn here with ray traced shadows, the deferred renderer must skip it.
+		 * A point light or flame drawn here without shadows, the deferred renderer must skip it.
+		 */
+		virtual void AddDirectLight(const cLightingLight& aLight) = 0;
+		/**
+		 * A point light or flame drawn here with ray traced shadows, the deferred renderer must skip it.
 		 */
 		virtual void AddShadowLight(const cLightingLight& aLight) = 0;
 

@@ -47,6 +47,25 @@ static void Check(bool abX, const char *asWhat)
 static const int glSize = 256;
 
 /**
+ * Widths must be a multiple of 4
+ */
+static void SavePicture(const tString& asFile, const std::vector<unsigned char>& avPixels, int alWidth, int alHeight)
+{
+	FILE *pFile = fopen(asFile.c_str(), "wb");
+	if(pFile==NULL) return;
+	unsigned char vHeader[54] = {'B','M'};
+	int vInfo[] = { 54 + alWidth*alHeight*3, 0, 54, 40, alWidth, alHeight, 1 | (24<<16), 0, alWidth*alHeight*3, 0, 0, 0, 0 };
+	memcpy(vHeader + 2, vInfo, sizeof(vInfo));
+	fwrite(vHeader, 1, 54, pFile);
+	for(int i=0; i<alWidth*alHeight; ++i)
+	{
+		unsigned char vBGR[3] = { avPixels[i*4+2], avPixels[i*4+1], avPixels[i*4] };
+		fwrite(vBGR, 1, 3, pFile);
+	}
+	fclose(pFile);
+}
+
+/**
  * 10x4x10 meter room with a red wall to the left and a blue to the right. Only the room is in the G-buffer.
  */
 class cTestRoom
@@ -138,7 +157,7 @@ public:
 		cBitmap *pBitmap = mScene.CreateBitmap(mpGfx);
 		mvPixels.assign(pBitmap->GetData(0,0)->mpData, pBitmap->GetData(0,0)->mpData + glSize*glSize*4);
 		hplDelete(pBitmap);
-		if(msFolder != "") Save(msFolder + "/" + msPrefix + asName + ".bmp");
+		if(msFolder != "") SavePicture(msFolder + "/" + msPrefix + asName + ".bmp", mvPixels, glSize, glSize);
 	}
 
 	void Swap()
@@ -173,22 +192,6 @@ public:
 		return (float)(fSum / (glSize*glSize*3));
 	}
 
-	void Save(const tString& asFile)
-	{
-		FILE *pFile = fopen(asFile.c_str(), "wb");
-		if(pFile==NULL) return;
-		unsigned char vHeader[54] = {'B','M'};
-		int vInfo[] = { 54 + glSize*glSize*3, 0, 54, 40, glSize, glSize, 1 | (24<<16), 0, glSize*glSize*3, 0, 0, 0, 0 };
-		memcpy(vHeader + 2, vInfo, sizeof(vInfo));
-		fwrite(vHeader, 1, 54, pFile);
-		for(int i=0; i<glSize*glSize; ++i)
-		{
-			unsigned char vBGR[3] = { mvPixels[i*4+2], mvPixels[i*4+1], mvPixels[i*4] };
-			fwrite(vBGR, 1, 3, pFile);
-		}
-		fclose(pFile);
-	}
-
 	cLowLevelGraphicsVulkan *mpGfx;
 	iLighting *mpLighting;
 	cLightingTestScene mScene;
@@ -214,6 +217,7 @@ static cLightingSettings GetSettings(bool abSoftware, eShadowMapQuality aShadowQ
 	settings.mbSoftwareRays = abSoftware;
 	settings.mShadowQuality = aShadowQuality;
 	settings.mShadowResolution = aShadowResolution;
+	settings.mbPhysicalLight = false;	//Has tests of its own
 	return settings;
 }
 
@@ -515,6 +519,7 @@ static void TestQuality(cTestRoom& aRoom, bool abSoftware)
 		cLightingSettings settings;
 		settings.mbSoftwareRays = abSoftware;
 		settings.mQuality = (eLightingQuality)lQuality;
+		settings.mbPhysicalLight = false;
 		aRoom.SetSettings(settings);
 		if(lQuality==eLightingQuality_Off) Check(aRoom.mpLighting->IsActive()==false && aRoom.mpLighting->GetMaxShadowLights()==0, "lighting can be turned off");
 		for(int i=0; i<100; ++i)
@@ -541,6 +546,216 @@ static void TestQuality(cTestRoom& aRoom, bool abSoftware)
 
 //----------------------------------------------------
 
+static cLightingLight GetFlame(const cVector3f& avPos, float afShadowStrength, const cColor& aColor)
+{
+	cLightingLight light = cTestRoom::GetLight(avPos, afShadowStrength);
+	light.mvPositionRadius[3] = 10;
+	light.mvParams[0] = 0.05f;
+	light.mvParams[1] = (float)eLightingLightType_Flame;
+	light.mvDiffuse[0] = aColor.r; light.mvDiffuse[1] = aColor.g; light.mvDiffuse[2] = aColor.b; light.mvDiffuse[3] = 0.8f;
+	return light;
+}
+
+static void TestPhysicalLight(cTestRoom& aRoom, bool abSoftware)
+{
+	cLightingSettings settings = GetSettings(abSoftware, eShadowMapQuality_Medium, eShadowMapResolution_High);
+	settings.mbPhysicalLight = true;
+	aRoom.SetSettings(settings);
+	TestDark(aRoom);
+
+	////////////////////////////
+	// Compared with the light calculated here, on top of something that already is in the picture
+	const float fBackground = 0.3f;
+	aRoom.Begin();
+	aRoom.mpLighting->AddDirectLight(GetFlame(gvLightPos, 0, cColor(3, 1)));
+	aRoom.End(fBackground);
+	aRoom.Read("flame_direct");
+	aRoom.Swap();
+	const float fEdge = 1.0f - powf(3.2f/10, 4);
+	const float fLinear = powf(0.6f, 2.2f) * 3 * fEdge*fEdge / (3.2f*3.2f + 0.01f);
+	const float fExpected = powf(powf(fBackground, 2.2f) + fLinear, 1/2.2f) * 255;
+	const float fDirect = aRoom.GetColor(gvFloorUnderLight).x;
+	printf("     floor below a flame is %.1f, direct light alone is %.1f\n", fDirect, fExpected);
+	Check(fDirect > fExpected - 2 && fDirect < fExpected * 1.25f, "brightness of a flame");
+
+	////////////////////////////
+	// The last of 16 lights has a shadow like the first
+	for(int lUsed=0; lUsed<16; lUsed+=5)
+	{
+		aRoom.Begin();
+		for(int i=0; i<16; ++i) aRoom.mpLighting->AddShadowLight(GetFlame(gvLightPos, 1, i==lUsed ? cColor(3, 1) : cColor(0, 1)));
+		aRoom.AddCube(cVector3f(0,1.5f,-1), 1, true);
+		aRoom.End();
+		aRoom.Read("flame_shadow");
+		aRoom.Swap();
+		printf("     under the cube %.1f, beside it %.1f\n", aRoom.GetColor(gvFloorUnderLight).x, aRoom.GetColor(gvFloorToTheSide).x);
+		Check(aRoom.GetColor(gvFloorUnderLight).x < fDirect * 0.4f && aRoom.GetColor(gvFloorToTheSide).x > fDirect * 0.4f, "shadow of one of 16 lights");
+	}
+}
+
+//----------------------------------------------------
+
+static void AddSegment(std::vector<cLightingTriangle>& avTris, const cVector3f& avCentre, const cVector3f& avX, const cVector3f& avY, const cVector3f& avZ, const cColor& aColor)
+{
+	const cVector3f vMin = avCentre - (avX + avY + avZ)*0.5f;
+	cLightingTestScene::AddPatch(avTris, vMin, avZ, avY, 1, 1, aColor);
+	cLightingTestScene::AddPatch(avTris, vMin+avX, avY, avZ, 1, 1, aColor);
+	cLightingTestScene::AddPatch(avTris, vMin, avX, avZ, 1, 1, aColor);
+	cLightingTestScene::AddPatch(avTris, vMin+avY, avZ, avX, 1, 1, aColor);
+	cLightingTestScene::AddPatch(avTris, vMin, avY, avX, 1, 1, aColor);
+	cLightingTestScene::AddPatch(avTris, vMin+avZ, avX, avY, 1, 1, aColor);
+}
+
+/**
+ * A room with a chandelier the size of chandelier_simple and a candle at the wall, with the lights the renderer makes for them
+ */
+static void TestChandelier(cLowLevelGraphicsVulkan *apGfx, const tString& asFolder)
+{
+	const cColor stone(0.42f, 0.36f, 0.3f, 1), wood(0.36f, 0.24f, 0.15f, 1), iron(0.3f, 0.28f, 0.26f, 1), wax(0.8f, 0.75f, 0.6f, 1);
+	const cVector3f vCentre(0, 2.6f, -1);
+	const cVector3f vCandle(-3.7f, 1.7f, -2.5f);
+	const float fRing = 0.51f;
+
+	cLightingTestScene scene;
+	std::vector<cLightingTriangle>& vTris = scene.mvStatic;
+	cLightingTestScene::AddPatch(vTris, cVector3f(-4,0,-5), cVector3f(0,0,10), cVector3f(8,0,0), 4, 4, wood);
+	cLightingTestScene::AddPatch(vTris, cVector3f(-4,4,-5), cVector3f(8,0,0), cVector3f(0,0,10), 4, 4, stone);
+	cLightingTestScene::AddPatch(vTris, cVector3f(-4,0,-5), cVector3f(0,4,0), cVector3f(0,0,10), 4, 4, stone);
+	cLightingTestScene::AddPatch(vTris, cVector3f(4,0,-5), cVector3f(0,0,10), cVector3f(0,4,0), 4, 4, stone);
+	cLightingTestScene::AddPatch(vTris, cVector3f(-4,0,-5), cVector3f(8,0,0), cVector3f(0,4,0), 4, 4, stone);
+	cLightingTestScene::AddPatch(vTris, cVector3f(-4,0,5), cVector3f(0,4,0), cVector3f(8,0,0), 4, 4, stone);
+	cLightingTestScene::AddBox(vTris, cVector3f(1.2f,0,-2.5f), cVector3f(2.4f,0.8f,-1.7f), 1, wood);
+	const int lSegments = 24;
+	for(int i=0; i<lSegments; ++i)
+	{
+		const float fAngle = k2Pif * (float)i / lSegments;
+		const cVector3f vOut(cosf(fAngle), 0, sinf(fAngle));
+		AddSegment(vTris, vCentre + vOut*fRing - cVector3f(0,0.33f,0), vOut*0.16f, cVector3f(0,0.25f,0), cVector3f(-vOut.z,0,vOut.x)*(k2Pif*fRing/lSegments*1.05f), iron);
+	}
+	std::vector<cVector3f> vFlames;
+	for(int i=0; i<4; ++i)
+	{
+		const cVector3f vOut(cosf(i*kPi2f), 0, sinf(i*kPi2f));
+		vFlames.push_back(vCentre + vOut*fRing);
+		AddSegment(vTris, vFlames[i] - cVector3f(0,0.13f,0), cVector3f(0.05f,0,0), cVector3f(0,0.18f,0), cVector3f(0,0,0.04f), wax);
+		AddSegment(vTris, vCentre + vOut*(fRing*0.5f) - cVector3f(0,0.35f,0), vOut*fRing, cVector3f(0,0.04f,0), cVector3f(-vOut.z,0,vOut.x)*0.04f, iron);
+	}
+	AddSegment(vTris, cVector3f(vCentre.x, 3.15f, vCentre.z), cVector3f(0.04f,0,0), cVector3f(0,1.7f,0), cVector3f(0,0,0.04f), iron);
+	scene.mvCamera = cVector3f(0, 1.6f, 3.6f);
+	const int lWidth = 800, lHeight = 600;
+	scene.CreateGBuffer(apGfx, lWidth, lHeight);
+
+	iLighting *pLighting = apGfx->GetLighting();
+	std::vector<unsigned char> vPixels[3];
+	const char *pNames[3] = { "original", "chandelier", "chandelier_no_shadows" };
+	for(int lType=0; lType<3; ++lType)
+	{
+		cLightingSettings settings = GetSettings(false, eShadowMapQuality_High, eShadowMapResolution_High);
+		settings.mbPhysicalLight = lType > 0;
+		pLighting->SetSettings(settings);
+		pLighting->SetStaticGeometry(&vTris[0], (int)vTris.size());
+		for(int i=0; i<120; ++i)
+		{
+			apGfx->GetCommandBuffer();
+			pLighting->BeginFrame();
+			if(lType==0)
+			{
+				cLightingLight lamp = cTestRoom::GetLight(vCentre, 1);
+				const float vColor[4] = { 0.8f, 0.75f, 0.5f, 0.8f };
+				memcpy(lamp.mvDiffuse, vColor, sizeof(vColor));
+				lamp.mvParams[0] = 0.05f;
+				lamp.mvPositionRadius[3] = 5.1f;
+				lamp.mvParams[3] = fRing;
+				pLighting->AddShadowLight(lamp);
+
+				lamp.mvPositionRadius[0] = vCandle.x + 1.25f; lamp.mvPositionRadius[1] = vCandle.y; lamp.mvPositionRadius[2] = vCandle.z;
+				lamp.mvPositionRadius[3] = 2.5f;
+				lamp.mvParams[3] = 0;
+				memcpy(lamp.mvShadowSource, vCandle.v, sizeof(float)*3);
+				pLighting->AddShadowLight(lamp);
+			}
+			else
+			{
+				//Same as GetLightingFlame in RendererDeferred.cpp
+				const cColor linear(powf(0.8f*0.75f, 2.2f), powf(0.75f*0.75f, 2.2f)*0.8f, powf(0.5f*0.75f, 2.2f)*0.6f, 1);
+				for(int j=0; j<4; ++j)
+				{
+					cLightingLight flame = GetFlame(vFlames[j], 1, linear * (2.55f*2.55f / 4));
+					flame.mvPositionRadius[3] = 5.1f * 1.6f;
+					if(lType==2)	pLighting->AddDirectLight(flame);
+					else			pLighting->AddShadowLight(flame);
+				}
+				cLightingLight candle = GetFlame(vCandle, 1, linear * (1.25f*1.25f));
+				candle.mvPositionRadius[3] = 4;
+				pLighting->AddShadowLight(candle);
+			}
+
+			apGfx->SetCurrentFrameBuffer(scene.mpAccumBuffer);
+			apGfx->SetClearColor(cColor(0, 1));
+			apGfx->ClearFrameBuffer(eClearFrameBufferFlag_Color);
+			cLightingFrame frame;
+			scene.GetFrame(&frame);
+			iTexture *vGBuffer[4] = { scene.mvGBuffer[0], scene.mvGBuffer[1], scene.mvGBuffer[2], NULL };
+			pLighting->RenderFrame(frame, vGBuffer, scene.mpFalloff, scene.mpAccumBuffer);
+			if(i==119)
+			{
+				cBitmap *pBitmap = scene.CreateBitmap(apGfx);
+				vPixels[lType].assign(pBitmap->GetData(0,0)->mpData, pBitmap->GetData(0,0)->mpData + lWidth*lHeight*4);
+				hplDelete(pBitmap);
+			}
+			apGfx->SetCurrentFrameBuffer(NULL);
+			apGfx->SwapBuffers();
+		}
+		if(asFolder != "") SavePicture(asFolder + "/" + pNames[lType] + ".bmp", vPixels[lType], lWidth, lHeight);
+	}
+
+	////////////////////////////
+	// The ring must throw a shadow that can be seen on the ceiling, floor and walls
+	int lShadow = 0;
+	for(int i=0; i<lWidth*lHeight; ++i) if(vPixels[2][i*4] - vPixels[1][i*4] > 10) ++lShadow;
+	printf("     the chandelier shadows %.1f%% of the picture\n", 100.0f * lShadow / (lWidth*lHeight));
+	Check(lShadow > lWidth*lHeight/20, "chandelier casts shadows");
+
+	apGfx->WaitAndFinishRendering();
+	scene.Destroy(apGfx);
+}
+
+//----------------------------------------------------
+
+/**
+ * What rays know about a texture: the average color and what is cut out
+ */
+static void TestTextures(cLowLevelGraphicsVulkan *apGfx)
+{
+	//Left block is red and the right one blue. The lower half of the right one is cut out.
+	const unsigned char vDXT1[16] = {	0x00,0xF8, 0x00,0x00, 0,0,0,0,
+										0x00,0x00, 0x1F,0x00, 0x55,0x55,0xFF,0xFF };
+	const unsigned char vDXT5[32] = {	255,0, 0,0,0,0,0,0, 0x00,0xF8, 0x00,0x00, 0,0,0,0,
+										255,0, 0,0,0,0x49,0x92,0x24, 0x1F,0x00, 0x00,0x00, 0,0,0,0 };
+	for(int i=0; i<2; ++i)
+	{
+		cBitmap bitmap;
+		bitmap.SetSize(cVector3l(8,4,1));
+		bitmap.SetPixelFormat(i==0 ? ePixelFormat_DXT1 : ePixelFormat_DXT5);
+		bitmap.SetIsCompressed(true);
+		bitmap.SetUpData(1, 1);
+		if(i==0)	bitmap.GetData(0,0)->SetData(vDXT1, sizeof(vDXT1));
+		else		bitmap.GetData(0,0)->SetData(vDXT5, sizeof(vDXT5));
+
+		iTexture *pTexture = apGfx->CreateTexture("Compressed", eTextureType_2D, eTextureUsage_Normal);
+		pTexture->SetUseMipMaps(false);
+		pTexture->CreateFromBitmap(&bitmap);
+		cColor average(0, 1);
+		const bool bHasColor = pTexture->GetAverageColor(average);
+		printf("     average color %.2f %.2f %.2f\n", average.r, average.g, average.b);
+		Check(bHasColor && average.r > 0.4f && average.r < 0.6f && average.g < 0.01f && average.b > 0.2f && average.b < 0.6f, "average color of a compressed texture");
+		Check(pTexture->IsOpaqueAt(0.2f, 0.9f) && pTexture->IsOpaqueAt(0.8f, 0.2f) && pTexture->IsOpaqueAt(1.8f, -0.1f)==false, "alpha of a compressed texture");
+		hplDelete(pTexture);
+	}
+}
+
+//----------------------------------------------------
+
 int main(int argc, char *argv[])
 {
 	SetLogFile(_W("vulkan_lighting_test.log"));
@@ -553,6 +768,9 @@ int main(int argc, char *argv[])
 	}
 
 	{
+		TestTextures(pGfx);
+		if(pGfx->GetDevice()->GetRayQuerySupported()) TestChandelier(pGfx, argc > 1 ? argv[1] : "");
+
 		cTestRoom room(pGfx);
 		if(argc > 1) room.msFolder = argv[1];
 
@@ -570,6 +788,7 @@ int main(int argc, char *argv[])
 			TestSoftEdges(room, bSoftware);
 			TestIndirect(room, bSoftware);
 			TestQuality(room, bSoftware);
+			TestPhysicalLight(room, bSoftware);
 
 			////////////////////////////
 			// Same picture both ways

@@ -593,6 +593,7 @@ namespace hpl {
 			if(features13.dynamicRendering==VK_FALSE || features13.synchronization2==VK_FALSE) continue;
 			if(features13.shaderDemoteToHelperInvocation==VK_FALSE || features12.hostQueryReset==VK_FALSE) continue;
 			if(features.features.textureCompressionBC==VK_FALSE || features.features.shaderClipDistance==VK_FALSE) continue;
+			if(features.features.shaderStorageImageExtendedFormats==VK_FALSE) continue;
 
 			//Push descriptors are used for all texture and uniform bindings
 			unsigned int lExtCount=0;
@@ -728,6 +729,7 @@ namespace hpl {
 		features.pNext = &features13;
 		features.features.textureCompressionBC = VK_TRUE;
 		features.features.shaderClipDistance = VK_TRUE;
+		features.features.shaderStorageImageExtendedFormats = VK_TRUE;	//Two channel images in compute shaders
 		features.features.samplerAnisotropy = supported.samplerAnisotropy;
 		features.features.fillModeNonSolid = supported.fillModeNonSolid;
 		features.features.depthBiasClamp = supported.depthBiasClamp;

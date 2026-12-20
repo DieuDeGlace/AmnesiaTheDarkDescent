@@ -100,6 +100,7 @@ void cLuxConfigHandler::LoadMainConfig()
 	// Lighting
 	mlLightingQuality =	gpBase->mpMainConfig->GetInt("Graphics", "LightingQuality", eLightingQuality_Medium);
 	mlLightingQuality =	cMath::Clamp(mlLightingQuality, 0, eLightingQuality_LastEnum-1);
+	mbPhysicalLight =	gpBase->mpMainConfig->GetBool("Graphics", "PhysicalLight", true);
 	mbToneMapping =		gpBase->mpMainConfig->GetBool("Graphics", "ToneMapping", true);
 	mfToneMappingWhite = gpBase->mpMainConfig->GetFloat("Graphics", "ToneMappingWhite", 0.85f);
 	
@@ -185,6 +186,7 @@ void cLuxConfigHandler::SaveMainConfig()
 	gpBase->mpMainConfig->SetInt("Graphics","ShadowQuality", mlShadowQuality);
 	gpBase->mpMainConfig->SetInt("Graphics","ShadowResolution", mlShadowRes);
 	gpBase->mpMainConfig->SetInt("Graphics","LightingQuality", mlLightingQuality);
+	gpBase->mpMainConfig->SetBool("Graphics", "PhysicalLight", mbPhysicalLight);
 	gpBase->mpMainConfig->SetBool("Graphics", "ToneMapping", mbToneMapping);
 	gpBase->mpMainConfig->SetFloat("Graphics", "ToneMappingWhite", mfToneMappingWhite);
 

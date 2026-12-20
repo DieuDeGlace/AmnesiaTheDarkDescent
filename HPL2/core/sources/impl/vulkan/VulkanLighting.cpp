@@ -57,7 +57,8 @@ namespace hpl {
 
 	static const float kfProbeSpacing = 1.5f;
 	static const float kfRange = 30.0f;			//The farthest probes plus a good part of the length of their rays
-	static const int klMaxShadowLights = 8;		//The shadow map has 4 bits for each
+	static const int klMaxShadowLights = 16;	//The shadow map has 4 bits for each
+	static const float kfBounceStrength = 1.25f;	//Physical light only. Makes up for light that bounces more than once.
 	static const size_t klMaxLights = 1024;
 
 	//-----------------------------------------------------------------------
@@ -251,6 +252,7 @@ namespace hpl {
 		}
 
 		mvLights.clear();
+		mvDirectLights.clear();
 		mvShadowLights.clear();
 		mbResetProbes = true;
 		mbReady = false;
@@ -318,6 +320,7 @@ namespace hpl {
 
 		mScene.BeginFrame();
 		mvLights.clear();
+		mvDirectLights.clear();
 		mvShadowLights.clear();
 	}
 
@@ -331,6 +334,11 @@ namespace hpl {
 	void cVulkanLighting::AddLight(const cLightingLight& aLight)
 	{
 		if(mvLights.size() < klMaxLights) mvLights.push_back(aLight);
+	}
+
+	void cVulkanLighting::AddDirectLight(const cLightingLight& aLight)
+	{
+		if(mvDirectLights.size() < klMaxLights) mvDirectLights.push_back(aLight);
 	}
 
 	void cVulkanLighting::AddShadowLight(const cLightingLight& aLight)
@@ -495,8 +503,8 @@ namespace hpl {
 		mFilteredShadowImage.Destroy(mpDevice);
 		mlShadowWidth = alWidth;
 		mlShadowHeight = alHeight;
-		return	mShadowImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R32_UINT) &&
-				mFilteredShadowImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R32_UINT);
+		return	mShadowImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R32G32_UINT) &&
+				mFilteredShadowImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R32G32_UINT);
 	}
 
 	//-----------------------------------------------------------------------
@@ -620,16 +628,18 @@ namespace hpl {
 		frame.mvShadowSize[2] = mSettings.mShadowQuality != eShadowMapQuality_Low ? 1 : 0;
 		frame.mvShadowSize[3] = abHasSpecularMap ? 1 : 0;
 		frame.mvProbeBase[3] = preset.mlRaysPerProbe;
+		frame.mvProbeDims[3] = (int)(mvShadowLights.size() + mvDirectLights.size());
 		frame.mvProbeParams[0] = kfProbeSpacing;
+		frame.mvProbeParams[1] = mSettings.mbPhysicalLight ? 1.0f : 0.0f;
+		frame.mvProbeParams[2] = mSettings.mbPhysicalLight ? kfBounceStrength : 1.0f;
 		frame.mvCounts[0] = (int)mvShadowLights.size();
-		frame.mvCounts[1] = (int)(mvShadowLights.size() + mvLights.size());
+		frame.mvCounts[1] = (int)(mvShadowLights.size() + mvDirectLights.size() + mvLights.size());
 		frame.mvCounts[2] = mScene.GetInstanceNum();
 		frame.mvCounts[3] = (int)mpDevice->GetFrameCount();
 
 		const VkDeviceSize lAlign = 256;	//The most any GPU asks for
-		const size_t lShadowLightSize = mvShadowLights.size() * sizeof(cLightingLight);
-		const size_t lLightSize = mvLights.size() * sizeof(cLightingLight);
-		const VkDeviceSize lLightBufferSize = lShadowLightSize + lLightSize + sizeof(cLightingLight);	//Never 0
+		const std::vector<cLightingLight> *vLightLists[3] = { &mvShadowLights, &mvDirectLights, &mvLights };	//The order the shaders use
+		const VkDeviceSize lLightBufferSize = (frame.mvCounts[1] + 1) * sizeof(cLightingLight);	//Never 0
 		const VkDeviceSize lProbeSize = mvProbeUpdates.size() * sizeof(int);
 
 		cVulkanFrameAlloc frameData, lights, probes;
@@ -639,8 +649,13 @@ namespace hpl {
 			return false;
 
 		memcpy(frameData.mpData, &frame, sizeof(frame));
-		if(lShadowLightSize > 0) memcpy(lights.mpData, &mvShadowLights[0], lShadowLightSize);
-		if(lLightSize > 0) memcpy((unsigned char*)lights.mpData + lShadowLightSize, &mvLights[0], lLightSize);
+		unsigned char *pLightData = (unsigned char*)lights.mpData;
+		for(int i=0; i<3; ++i)
+		{
+			const size_t lSize = vLightLists[i]->size() * sizeof(cLightingLight);
+			if(lSize > 0) memcpy(pLightData, &(*vLightLists[i])[0], lSize);
+			pLightData += lSize;
+		}
 		memcpy(probes.mpData, &mvProbeUpdates[0], (size_t)lProbeSize);
 
 		const cVulkanFrameAlloc& instances = mScene.GetInstanceData();

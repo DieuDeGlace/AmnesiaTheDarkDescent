@@ -204,6 +204,7 @@ namespace hpl {
 		mpCurrentLighting = NULL;
 		mpLightingFalloffMap = NULL;
 		mlLightingWorldId = 0;
+		mbPhysicalLight = false;
 		mpAmbientOcclusion = NULL;
 		for(int type=0; type<2; ++type)
 		{
@@ -1387,6 +1388,10 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	static cColor GetLightDrawColor(iLight *apLight, bool abPhysicalLight);
+
+	//-----------------------------------------------------------------------
+
 	void cRendererDeferred::SetupLightProgramVariables(	iGpuProgram *apProgram,cDeferredLight* apLightData)
 	{
 		iLight *pLight = apLightData->mpLight;
@@ -1396,7 +1401,7 @@ namespace hpl {
 		///////////////////////
 		// General variables
 		apProgram->SetVec3f(kVar_avLightPos, apLightData->m_mtxViewSpaceRender.GetTranslation());
-		apProgram->SetColor4f(kVar_avLightColor, pLight->GetDiffuseColor());
+		apProgram->SetColor4f(kVar_avLightColor, GetLightDrawColor(pLight, mbPhysicalLight));
 		apProgram->SetFloat(kVar_afInvLightRadius, 1.0f / pLight->GetRadius());
 
 		////////////////////////
@@ -1682,10 +1687,17 @@ namespace hpl {
 	static const float gfLightingMaxShadowDistance = 18.0f;
 	static const float gfLightingShadowFadeLength = 4.0f;
 
+	//Physical light: flames reach farther than the light of the lamp, but the last part is very dark.
+	static const float gfLightingFlameRadiusMul = 1.6f;
+	//Physical light: how much is left of the lights that only are there to fake indirect light.
+	static const float gfLightingFillLightMul = 0.35f;
+	static const float gfLightingBoxLightMul = 0.5f;
+
 	class cLightingShadowCandidate
 	{
 	public:
 		iLight *mpLight;
+		cLightingLight mData;
 		float mfDistance;
 	};
 
@@ -1704,12 +1716,43 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	static void GetLightingLight(iLight *apLight, cLightingLight *apData)
+	/**
+	 * Most point lights in the maps are not at any lamp. They have no specular and no shadows, and only fake the indirect light.
+	 */
+	static bool IsFillLight(iLight *apLight)
+	{
+		return	apLight->GetLightType() == eLightType_Point && apLight->GetDiffuseColor().a <= 0.01f && apLight->GetCastShadows()==false &&
+				apLight->GetGoboTexture()==NULL && apLight->GetFlickerActive()==false && apLight->GetFlameNum()==0;
+	}
+
+	/**
+	 * The color to draw a light with. The light itself is not changed, gameplay must get the same light levels as always.
+	 */
+	static cColor GetLightDrawColor(iLight *apLight, bool abPhysicalLight)
+	{
+		cColor color = apLight->GetDiffuseColor();
+		if(abPhysicalLight==false) return color;
+
+		float fMul = 1;
+		if(apLight->GetLightType() == eLightType_Box)	fMul = gfLightingBoxLightMul;
+		else if(IsFillLight(apLight))					fMul = gfLightingFillLightMul;
+		if(fMul == 1) return color;
+
+		//Only the color it has in the map is toned down. What is above that comes from a script, like the flash of lightning.
+		//Lights that are not made by a map have no default color, so they stay as they are.
+		const cColor& defaultColor = apLight->GetDefaultDiffuseColor();
+		for(int i=0; i<3; ++i) color.v[i] -= cMath::Min(color.v[i], cMath::Max(defaultColor.v[i], 0.0f)) * (1.0f - fMul);
+		return color;
+	}
+
+	//-----------------------------------------------------------------------
+
+	static void GetLightingLight(iLight *apLight, bool abPhysicalLight, cLightingLight *apData)
 	{
 		memset(apData, 0, sizeof(cLightingLight));
 
 		cVector3f vPos = apLight->GetWorldPosition();
-		const cColor& color = apLight->GetDiffuseColor();
+		const cColor color = GetLightDrawColor(apLight, abPhysicalLight);
 		for(int i=0; i<3; ++i) apData->mvPositionRadius[i] = vPos.v[i];
 		for(int i=0; i<4; ++i) apData->mvDiffuse[i] = color.v[i];
 		apData->mvPositionRadius[3] = apLight->GetRadius();
@@ -1738,15 +1781,84 @@ namespace hpl {
 	//-----------------------------------------------------------------------
 
 	/**
+	 * A light at one of the flames of a lamp. All flames together are as bright as the light of the lamp halfway out to its radius.
+	 */
+	static void GetLightingFlame(iLight *apLight, int alFlame, cLightingLight *apData)
+	{
+		GetLightingLight(apLight, true, apData);
+
+		const float fDistance = apLight->GetRadius() * 0.5f;
+		const float fFalloff = 0.75f;	//Of the light of the lamp at that distance
+		const float fMul = fDistance*fDistance / (float)apLight->GetFlameNum();
+		for(int i=0; i<3; ++i) apData->mvDiffuse[i] = powf(cMath::Max(apData->mvDiffuse[i], 0.0f) * fFalloff, 2.2f) * fMul;
+
+		//Candles and torches are more orange than the lights made for them. Some lamps have a green or blue flame.
+		if(apData->mvDiffuse[0] > apData->mvDiffuse[1] && apData->mvDiffuse[1] > apData->mvDiffuse[2])
+		{
+			apData->mvDiffuse[1] *= 0.8f;
+			apData->mvDiffuse[2] *= 0.6f;
+		}
+
+		const cVector3f vPos = apLight->GetFlameWorldPosition(alFlame);
+		for(int i=0; i<3; ++i) apData->mvPositionRadius[i] = apData->mvShadowSource[i] = vPos.v[i];
+		apData->mvPositionRadius[3] = apLight->GetRadius() * gfLightingFlameRadiusMul;
+		apData->mvParams[1] = (float)eLightingLightType_Flame;
+		if(apLight->GetFlameNum() > 1) apData->mvParams[3] = 0;	//Not a ring, all flames have their own light
+	}
+
+	//-----------------------------------------------------------------------
+
+	typedef std::map<unsigned int, std::vector<unsigned int> > tLightingIndicesMap;
+
+	/**
+	 * Gets the triangles that are not cut out by the alpha texture, like most of a chandelier but not its chain. Done once for each vertex buffer.
+	 */
+	static const std::vector<unsigned int>& GetOpaqueIndices(iVertexBuffer *apVtxBuffer, iTexture *apAlpha, tLightingIndicesMap& a_mapIndices)
+	{
+		std::pair<tLightingIndicesMap::iterator, bool> result = a_mapIndices.insert(tLightingIndicesMap::value_type(apVtxBuffer->GetUniqueId(), std::vector<unsigned int>()));
+		std::vector<unsigned int>& vOpaque = result.first->second;
+		if(result.second==false) return vOpaque;
+
+		const unsigned int *pIndices = apVtxBuffer->GetIndices();
+		const float *pCoords = apVtxBuffer->GetFloatArray(eVertexBufferElement_Texture0);
+		const int lStride = apVtxBuffer->GetElementNum(eVertexBufferElement_Texture0);
+		if(pIndices==NULL || pCoords==NULL || lStride < 2) return vOpaque;
+
+		const int lSteps = 6;
+		for(int i=0; i+2 < apVtxBuffer->GetIndexNum(); i+=3)
+		{
+			const float *vCoords[3];
+			for(int j=0; j<3; ++j) vCoords[j] = pCoords + (size_t)pIndices[i+j] * lStride;
+
+			//Points spread over the triangle
+			int lOpaque = 0, lTotal = 0;
+			for(int a=0; a<lSteps; ++a)
+			for(int b=0; b<lSteps-a; ++b)
+			{
+				const float fA = ((float)a + 0.33f) / lSteps;
+				const float fB = ((float)b + 0.33f) / lSteps;
+				const float fC = 1.0f - fA - fB;
+				++lTotal;
+				if(apAlpha->IsOpaqueAt(	vCoords[0][0]*fA + vCoords[1][0]*fB + vCoords[2][0]*fC,
+										vCoords[0][1]*fA + vCoords[1][1]*fB + vCoords[2][1]*fC)) ++lOpaque;
+			}
+			if(lOpaque*2 >= lTotal) vOpaque.insert(vOpaque.end(), pIndices + i, pIndices + i + 3);
+		}
+		return vOpaque;
+	}
+
+	//-----------------------------------------------------------------------
+
+	/**
 	 * Gets the triangles of an object, false if it has none that rays can hit.
 	 */
-	static bool GetLightingMesh(iRenderable *apObject, cLightingMesh *apMesh)
+	static bool GetLightingMesh(iRenderable *apObject, tLightingIndicesMap& a_mapIndices, cLightingMesh *apMesh)
 	{
 		if(apObject->GetRenderType() != eRenderableType_SubMesh || apObject->IsVisible()==false) return false;
 
-		//Light goes through glass, grates and the like
+		//Light goes through glass and the like
 		cMaterial *pMaterial = apObject->GetMaterial();
-		if(pMaterial==NULL || pMaterial->GetType()->IsTranslucent() || pMaterial->GetAlphaMode() == eMaterialAlphaMode_Trans) return false;
+		if(pMaterial==NULL || pMaterial->GetType()->IsTranslucent()) return false;
 
 		iVertexBuffer *pVtxBuffer = apObject->GetVertexBuffer();
 		if(pVtxBuffer==NULL) return false;
@@ -1761,6 +1873,15 @@ namespace hpl {
 		apMesh->mlIndexNum = pVtxBuffer->GetIndexNum();
 		if(apMesh->mpPositions==NULL || apMesh->mpIndices==NULL || apMesh->mlPositionStride < 3) return false;
 
+		iTexture *pAlpha = pMaterial->GetTexture(eMaterialTexture_Alpha);
+		if(pAlpha)
+		{
+			const std::vector<unsigned int>& vIndices = GetOpaqueIndices(pVtxBuffer, pAlpha, a_mapIndices);
+			if(vIndices.empty()) return false;
+			apMesh->mpIndices = &vIndices[0];
+			apMesh->mlIndexNum = (int)vIndices.size();
+		}
+
 		//One color for the entire mesh is enough for bounced light
 		cColor albedo(0.8f, 1.0f);
 		iTexture *pDiffuse = pMaterial->GetTexture(eMaterialTexture_Diffuse);
@@ -1772,14 +1893,14 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	static void AddStaticObjectsToLighting(iRenderableContainerNode *apNode, std::vector<cLightingTriangle>& avTriangles)
+	static void AddStaticObjectsToLighting(iRenderableContainerNode *apNode, tLightingIndicesMap& a_mapIndices, std::vector<cLightingTriangle>& avTriangles)
 	{
 		tRenderableList *pObjects = apNode->GetObjectList();
 		for(tRenderableListIt it = pObjects->begin(); it != pObjects->end(); ++it)
 		{
 			iRenderable *pObject = *it;
 			cLightingMesh mesh;
-			if(GetLightingMesh(pObject, &mesh)==false) continue;
+			if(GetLightingMesh(pObject, a_mapIndices, &mesh)==false) continue;
 
 			cMatrixf *pMtx = pObject->GetModelMatrix(NULL);
 			const cMatrixf& mtxWorld = pMtx ? *pMtx : cMatrixf::Identity;
@@ -1813,13 +1934,13 @@ namespace hpl {
 		tRenderableContainerNodeList *pChildren = apNode->GetChildNodeList();
 		for(tRenderableContainerNodeListIt it = pChildren->begin(); it != pChildren->end(); ++it)
 		{
-			AddStaticObjectsToLighting(*it, avTriangles);
+			AddStaticObjectsToLighting(*it, a_mapIndices, avTriangles);
 		}
 	}
 
 	//-----------------------------------------------------------------------
 
-	static void AddDynamicObjectsToLighting(iRenderableContainerNode *apNode, iLighting *apLighting, const cVector3f& avCameraPos)
+	static void AddDynamicObjectsToLighting(iRenderableContainerNode *apNode, iLighting *apLighting, tLightingIndicesMap& a_mapIndices, const cVector3f& avCameraPos)
 	{
 		const float fRange = apLighting->GetRange();
 
@@ -1831,7 +1952,7 @@ namespace hpl {
 			if(IsInLightingRange(pBV->GetWorldCenter(), pBV->GetRadius(), avCameraPos, fRange)==false) continue;
 
 			cLightingMesh mesh;
-			if(GetLightingMesh(pObject, &mesh)==false) continue;
+			if(GetLightingMesh(pObject, a_mapIndices, &mesh)==false) continue;
 
 			cMatrixf *pMtx = pObject->GetModelMatrix(NULL);
 			apLighting->AddObject(mesh, pMtx ? *pMtx : cMatrixf::Identity, pObject->GetRenderFlagBit(eRenderableFlag_ShadowCaster));
@@ -1844,7 +1965,7 @@ namespace hpl {
 			pChild->UpdateBeforeUse();
 			if(IsInLightingRange(pChild->GetCenter(), pChild->GetRadius(), avCameraPos, fRange)==false) continue;
 
-			AddDynamicObjectsToLighting(pChild, apLighting, avCameraPos);
+			AddDynamicObjectsToLighting(pChild, apLighting, a_mapIndices, avCameraPos);
 		}
 	}
 
@@ -1854,6 +1975,8 @@ namespace hpl {
 	{
 		mvLightingShadowLights.clear();
 		mpCurrentLighting = mpLowLevelGraphics->GetLighting();
+
+		mbPhysicalLight = mpCurrentLighting && mpCurrentLighting->IsActive() && mpCurrentLighting->GetSettings().mbPhysicalLight;
 
 		//Reflections only have the normal lights
 		if(mpCurrentLighting && (mpCurrentSettings->mbIsReflection || mpCurrentLighting->IsActive()==false)) mpCurrentLighting = NULL;
@@ -1865,10 +1988,11 @@ namespace hpl {
 		{
 			mlLightingWorldId = mpCurrentWorld->GetUniqueId();
 
+			m_mapLightingIndices.clear();
 			std::vector<cLightingTriangle> vTriangles;
 			iRenderableContainer *pStaticContainer = mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Static);
 			pStaticContainer->UpdateBeforeRendering();
-			AddStaticObjectsToLighting(pStaticContainer->GetRoot(), vTriangles);
+			AddStaticObjectsToLighting(pStaticContainer->GetRoot(), m_mapLightingIndices, vTriangles);
 			mpCurrentLighting->SetStaticGeometry(vTriangles.empty() ? NULL : &vTriangles[0], (int)vTriangles.size());
 		}
 
@@ -1878,7 +2002,7 @@ namespace hpl {
 
 		iRenderableContainer *pDynamicContainer = mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Dynamic);
 		pDynamicContainer->UpdateBeforeRendering();
-		AddDynamicObjectsToLighting(pDynamicContainer->GetRoot(), mpCurrentLighting, mpCurrentFrustum->GetOrigin());
+		AddDynamicObjectsToLighting(pDynamicContainer->GetRoot(), mpCurrentLighting, m_mapLightingIndices, mpCurrentFrustum->GetOrigin());
 
 		AddLightsToLighting();
 	}
@@ -1891,6 +2015,8 @@ namespace hpl {
 
 		std::vector<cLightingShadowCandidate> vCandidates;
 		std::vector<iLight*> vOtherLights;
+		cLightingShadowCandidate candidate;
+		cLightingLight lightData;
 
 		tLightList *pLights = mpCurrentWorld->GetLightList();
 		for(tLightListIt it = pLights->begin(); it != pLights->end(); ++it)
@@ -1901,13 +2027,40 @@ namespace hpl {
 			//The light that lets the player see in the dark is part of the gameplay and must look like it always has
 			if(pLight->GetName() == "PlayerDarknessAmbient") continue;
 
-			cLightingShadowCandidate candidate;
+			const bool bPoint = pLight->GetLightType() == eLightType_Point && pLight->GetGoboTexture()==NULL;
 			candidate.mpLight = pLight;
+
+			////////////////////////////
+			// Lamp with flames, the light of the lamp is not drawn at all
+			if(mbPhysicalLight && bPoint && pLight->GetFlameNum() > 0)
+			{
+				mvLightingShadowLights.push_back(pLight);
+				for(int i=0; i<pLight->GetFlameNum(); ++i)
+				{
+					GetLightingFlame(pLight, i, &candidate.mData);
+					const float *pColor = candidate.mData.mvDiffuse;
+					if(cMath::Max(pColor[0], cMath::Max(pColor[1], pColor[2])) <= 0.0001f) continue;
+
+					const cVector3f vPos = pLight->GetFlameWorldPosition(i);
+					const float fRadius = candidate.mData.mvPositionRadius[3];
+					candidate.mfDistance = cMath::Vector3Dist(vPos, vCameraPos);
+					cBoundingVolume reach;
+					reach.SetSize(fRadius * 2);
+					reach.SetPosition(vPos);
+					if(mpCurrentFrustum->CollideBoundingVolume(&reach) != eCollision_Outside) vCandidates.push_back(candidate);
+					else if(IsInLightingRange(vPos, fRadius, vCameraPos, mpCurrentLighting->GetRange())) mpCurrentLighting->AddLight(candidate.mData);
+				}
+				continue;
+			}
+
+			////////////////////////////
+			// Point light like in the deferred renderer. There is nothing at a fill light that could cast shadows.
 			candidate.mfDistance = cMath::Vector3Dist(pLight->GetWorldPosition(), vCameraPos);
-			if(	pLight->GetLightType() == eLightType_Point && pLight->GetGoboTexture()==NULL && pLight->GetFalloffMap()==mpLightingFalloffMap &&
-				candidate.mfDistance < gfLightingMaxShadowDistance &&
+			if(	bPoint && pLight->GetFalloffMap()==mpLightingFalloffMap && candidate.mfDistance < gfLightingMaxShadowDistance &&
+				(mbPhysicalLight==false || IsFillLight(pLight)==false) &&
 				mpCurrentFrustum->CollideBoundingVolume(pLight->GetBoundingVolume()) != eCollision_Outside)
 			{
+				GetLightingLight(pLight, mbPhysicalLight, &candidate.mData);
 				vCandidates.push_back(candidate);
 			}
 			else
@@ -1918,32 +2071,32 @@ namespace hpl {
 		}
 
 		////////////////////////////
-		// Closest point lights get shadows. The first that does not get any sets the distance where there are none left.
+		// The closest lights get shadows. The first that does not get any sets the distance where there are none left.
 		std::sort(vCandidates.begin(), vCandidates.end(), SortFunc_LightingShadowCandidate);
 
 		const size_t lMaxShadowLights = mpCurrentLighting->GetMaxShadowLights();
 		float fMaxDistance = gfLightingMaxShadowDistance;
-		if(vCandidates.size() > lMaxShadowLights) fMaxDistance = vCandidates[lMaxShadowLights].mfDistance;
+		if(vCandidates.size() > lMaxShadowLights) fMaxDistance = cMath::Min(fMaxDistance, vCandidates[lMaxShadowLights].mfDistance);
 
-		cLightingLight lightData;
 		for(size_t i=0; i<vCandidates.size(); ++i)
 		{
-			iLight *pLight = vCandidates[i].mpLight;
-			if(i >= lMaxShadowLights)
+			cLightingShadowCandidate& light = vCandidates[i];
+			const bool bFlame = light.mData.mvParams[1] == (float)eLightingLightType_Flame;
+			if(i >= lMaxShadowLights || light.mfDistance >= gfLightingMaxShadowDistance)
 			{
-				vOtherLights.push_back(pLight);
+				if(bFlame)	mpCurrentLighting->AddDirectLight(light.mData);
+				else		vOtherLights.push_back(light.mpLight);
 				continue;
 			}
 
-			GetLightingLight(pLight, &lightData);
-			lightData.mvParams[2] = cMath::Clamp((fMaxDistance - vCandidates[i].mfDistance) / gfLightingShadowFadeLength, 0.0f, 1.0f);
-			mpCurrentLighting->AddShadowLight(lightData);
-			mvLightingShadowLights.push_back(pLight);
+			light.mData.mvParams[2] = cMath::Clamp((fMaxDistance - light.mfDistance) / gfLightingShadowFadeLength, 0.0f, 1.0f);
+			mpCurrentLighting->AddShadowLight(light.mData);
+			if(bFlame==false) mvLightingShadowLights.push_back(light.mpLight);
 		}
 
 		for(size_t i=0; i<vOtherLights.size(); ++i)
 		{
-			GetLightingLight(vOtherLights[i], &lightData);
+			GetLightingLight(vOtherLights[i], mbPhysicalLight, &lightData);
 			mpCurrentLighting->AddLight(lightData);
 		}
 	}
@@ -2033,7 +2186,7 @@ namespace hpl {
 		{
 			iLight* pLight = mpCurrentRenderList->GetLight(i);
 
-			//Lights with ray traced shadows are not rendered here
+			//Lights that the ray traced lighting draws are not rendered here
 			if(std::find(mvLightingShadowLights.begin(), mvLightingShadowLights.end(), pLight) != mvLightingShadowLights.end()) continue;
 
 			cDeferredLight* pLightData = hplNew( cDeferredLight, () );
@@ -2737,7 +2890,7 @@ namespace hpl {
 		//Set up Light specific variables
 		if(mpLightBoxProgram[lProgramNum])
 		{
-			mpLightBoxProgram[lProgramNum]->SetColor4f(kVar_avLightColor,pLight->GetDiffuseColor());
+			mpLightBoxProgram[lProgramNum]->SetColor4f(kVar_avLightColor, GetLightDrawColor(pLight, mbPhysicalLight));
 		}
 
 		//Blend mode

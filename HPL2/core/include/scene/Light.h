@@ -225,6 +225,14 @@ namespace hpl {
 		float GetShadowSourceClearance(){ return mfShadowSourceClearance;}
 		float GetShadowSourceRingRadius(){ return mfShadowSourceRingRadius;}
 
+		/**
+		 * Sets the flames that the light stands for, positions are relative to the light. Physical lighting draws a light at each
+		 * of them instead of this one, see cLightingSettings. Does not change anything else.
+		 */
+		void SetFlames(const std::vector<cVector3f>& avLocalPos){ mvFlames = avLocalPos;}
+		int GetFlameNum(){ return (int)mvFlames.size();}
+		cVector3f GetFlameWorldPosition(int alIdx);
+
 		void UpdateLight(float afTimeStep);
 
 		void SetWorld(cWorld *apWorld){ mpWorld = apWorld;}
@@ -264,6 +272,7 @@ namespace hpl {
 		cVector3f mvShadowSourcePos;
 		float mfShadowSourceClearance;
 		float mfShadowSourceRingRadius;
+		std::vector<cVector3f> mvFlames;
 		float mfRadius;
 
 		bool mbCastShadows;

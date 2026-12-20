@@ -393,13 +393,27 @@ void cLuxProp_Lamp::SetupShadowSource()
 	//Candles in a ring are out in the open, and what holds them up must cast a shadow.
 	const float fClearance = fRingRadius > 0 ? 0.15f : 0.35f;
 
+	//Candles far from each other are separate lights, up to 4 of them. Otherwise one in the middle is enough.
+	std::vector<cVector3f> vFlames;
+	if(fRingRadius > 0.35f)
+	{
+		const size_t lStep = mvBillboards.size() > 4 ? mvBillboards.size() / 4 : 1;
+		for(size_t i=0; i<mvBillboards.size() && vFlames.size() < 4; i+=lStep) vFlames.push_back(mvBillboards[i]->GetWorldPosition());
+	}
+	else vFlames.push_back(vCentre);
+
 	const float fMaxDistance = 2.5f;
 	for(size_t i=0; i<mvLights.size(); ++i)
 	{
 		iLight *pLight = mvLights[i];
 		if(cMath::Vector3Dist(pLight->GetWorldPosition(), vCentre) > fMaxDistance) continue;
 
-		pLight->SetShadowSource(cMath::MatrixMul(cMath::MatrixInverse(pLight->GetWorldMatrix()), vCentre), fClearance, fRingRadius);
+		const cMatrixf mtxToLight = cMath::MatrixInverse(pLight->GetWorldMatrix());
+		pLight->SetShadowSource(cMath::MatrixMul(mtxToLight, vCentre), fClearance, fRingRadius);
+
+		std::vector<cVector3f> vLocalFlames;
+		for(size_t j=0; j<vFlames.size(); ++j) vLocalFlames.push_back(cMath::MatrixMul(mtxToLight, vFlames[j]));
+		pLight->SetFlames(vLocalFlames);
 	}
 }
 

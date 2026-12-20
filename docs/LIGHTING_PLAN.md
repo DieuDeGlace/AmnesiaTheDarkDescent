@@ -13,7 +13,8 @@ Rays use the ray tracing hardware (`VK_KHR_ray_query`) if there is any, and a BV
 - Do **not** change gameplay light semantics: `iLight` fields (diffuse color, radius, cone, falloff,
   shadow flags), `cLuxMapHelper::GetLightLevelAtPos`, `cLuxPlayerLightLevel`, `cLuxPlayerInDarkness`,
   `cLuxProp_Photocell`, or script light functions.
-- The renderer copies light data into its own buffer. Nothing is ever written back.
+- The renderer copies light data into its own buffer. Nothing is ever written back. This is also true for physical light:
+  colors and positions are only different in the copy. Sanity and monsters see the lights that Frictional placed.
 - `PlayerDarknessAmbient` (follows the player in the dark) gets no shadows and gives no indirect light.
 - Frictional's shader files are never changed or committed. All shaders here are in `VulkanLightingShaders.h`.
 
@@ -34,14 +35,32 @@ Rays use the ray tracing hardware (`VK_KHR_ray_query`) if there is any, and a BV
    Moving an object only changes its matrix. Animated models are refitted when their vertices change. Nothing waits for the GPU.
    Animated objects are left out with software rays.
 2. **Probes.** The grid wraps around in its 3D textures, so when the camera moves only the probes that come into range are
-   new. A fixed number of probes is updated per frame. Hits are lit by the lights in range plus the light already in the grid,
-   which gives more than one bounce. Probes also store distances, so light does not leak through walls.
-3. **Shadows.** One mask with 4 bits for each of up to 8 lights. Only pixels inside the radius of a light that face the light get rays.
+   new. A fixed number of probes is updated per frame. Hits are lit by the lights in range. Light bounces once, and
+   `kfBounceStrength` makes up for the rest with physical light.
+3. **Shadows.** One mask with 4 bits for each of up to 16 lights. Only pixels inside the radius of a light that face the light get rays.
    The mask is then filtered along surfaces.
-4. **Compose.** One pass over the screen adds the direct light of the shadow lights and the indirect light.
+4. **Compose.** One pass over the screen adds the direct light of all flames and shadow lights, and the indirect light.
 
-The lights with shadows are the nearest 8 point lights that use the default falloff and have no gobo. Shadows fade out with
-distance (at 18 m, or before the first light that did not get a place), so nothing pops when the selection changes.
+The lights with shadows are the nearest 16 flames and point lights that use the default falloff and have no gobo. Shadows fade
+out with distance (at 18 m, or before the first light that did not get a place), so nothing pops when the selection changes.
+
+Objects with an alpha texture are part of the geometry, but triangles that are mostly cut out are not (`GetOpaqueIndices`).
+About a fifth of all materials have one, also the chandeliers, where only the chain and the candle flames are cut out.
+
+## Physical light
+
+The original has no indirect light and no shadows for point lights. To make up for that the lights of lamps are placed up to
+2 m away from the flame, and the maps have lots of invisible lights with no lamp. Ray traced shadows and indirect light on top
+of that still look like the original. So the picture (and only that) is lit in another way:
+
+- The light of a lamp is drawn from its flames, with inverse square falloff (`iLight::SetFlames`, `GetLightingFlame`).
+  Chandeliers have 4 lights. All flames together are as bright as the original light halfway out to its radius.
+- Lights are added up in linear space.
+- Fill lights (point lights without specular, shadows, gobo, flicker and flames) are drawn at 35%, and box lights at 50%.
+  What a script adds on top of the color in the map is not toned down, so lightning is as bright as before.
+- Spot lights, lights with a gobo (the lantern) and lights without flames look like before.
+
+`PhysicalLight="false"` under `Graphics` in `main_settings.cfg` turns it off.
 
 ## Settings
 
@@ -62,7 +81,17 @@ The lighting needs the 32 bit G-buffer, so the `GBufferType` config variable is 
 ## Performance
 
 `VulkanLightingBenchmark <lighting 0-3> <shadow quality 0-2> <shadow resolution 0-2> [software rays 0-1]` renders a hall with
-moving objects and 8 shadow lights in 1920x1080. Radeon PRO W6600, CPU + GPU time per frame:
+moving objects in 1920x1080. The last argument is for physical light (16 shadow lights, 20 more without). Radeon PRO W6600, GPU time:
+
+| Settings | Shadows | Compose |
+| --- | --- | --- |
+| Physical, high shadows, lamps with 5 m radius (`2 2 2 0 5 0 1`) | 2.37 ms | 0.49 ms |
+| Physical, high shadows, lamps with 7 m radius (`2 2 2 0 7 0 1`) | 4.25 ms | 0.65 ms |
+| Physical, medium shadows, 5 m (`2 1 2 0 5 0 1`) | 1.63 ms | 0.49 ms |
+| Not physical, high shadows, 7 m (`2 2 2 0 7 0 0`) | 1.92 ms | 0.33 ms |
+| Not physical, high shadows, 20 m (`2 2 2 0 20 0 0`) | 5.41 ms | 0.49 ms |
+
+Older numbers without physical light and with 8 shadow lights, CPU + GPU time per frame:
 
 | Settings | Average | Worst |
 | --- | --- | --- |
@@ -80,7 +109,7 @@ with high quality and resolution. With lights that reach 20 m the benchmark
 used where the first 2 do not agree. Medium quality takes 2.79 and 2.87 ms.
 
 Shadows are cast from the flames of a lamp and not from its light, see `cLuxProp_Lamp::SetupShadowSource`. The lights are often
-more than a meter away from the flame. Lamps with three flames or more cast shadows from a ring. The light itself is not changed.
+more than a meter away from the flame. Without physical light, lamps with three flames or more cast shadows from a ring.
 
 The GPU time of each pass is in `hpl.log` when a map is changed or the game ends.
 
@@ -105,6 +134,7 @@ Radeon PRO W6600:
 | 8 (default) | 0.15 ms | 0.15 ms | 0.42 ms |
 | 16 | 0.18 ms | 0.17 ms | 0.56 ms |
 | 32 | - | 0.21 ms | 0.85 ms |
+
 ## Tone mapping
 
 On Vulkan the scene is drawn to a float buffer, so lights that add up to more than white are not cut off. At the end of the
@@ -124,13 +154,14 @@ cut off at white like in the original. There is no menu option. Gameplay light l
 - `VulkanRayTraceTest`: random rays against static triangles and moved, scaled and mirrored objects, compared with all
   triangles tested on the CPU.
 - `VulkanLightingTest [image folder]`: renders a room and checks brightness, shadows (moved and animated objects, strength,
-  edges), color bleeding, stability, light leaks, the quality levels, and that hardware and software look the same.
+  edges), color bleeding, stability, light leaks, the quality levels, and that hardware and software look the same. Also
+  physical light, a chandelier in a room (look at the pictures), and the color and alpha of compressed textures.
 - `VulkanToneMappingTest`: dark colors stay the same, bright ones are not cut off, and blending to the float buffer.
 
 The first two run in hardware and software, all with validation on.
 
 ## Not done
 
-- More than 8 shadow lights at a time.
-- Alpha tested and translucent materials neither block nor bounce light.
+- More than 16 shadow lights at a time.
+- Translucent materials neither block nor bounce light. Alpha tested triangles are either solid or not there.
 - Objects have one color each in the indirect light (the average of the texture).

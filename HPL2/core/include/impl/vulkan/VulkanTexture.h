@@ -140,9 +140,14 @@ namespace hpl {
 		bool IsDepth(){ return mbDepth;}
 		VkFormat GetVulkanFormat(){ return mvImages.empty() ? VK_FORMAT_UNDEFINED : mvImages[0].mFormat;}
 		bool GetAverageColor(cColor &aColor);
+		bool IsOpaqueAt(float afU, float afV);
 
 	private:
 		bool CreateFromBitmapToIndex(cBitmap* apBmp, int alIdx);
+		/**
+		 * Average color and alpha of the picture, what rays know about a texture.
+		 */
+		void SetupRayData(cBitmap *apBmp);
 		bool CreateImage(int alIdx, const cVector3l& avSize, ePixelFormat aFormat, int alMipLevels);
 		void DestroyImages();
 
@@ -166,6 +171,9 @@ namespace hpl {
 		bool mbDepth;
 		bool mbHasAverageColor;
 		float mvAverageColor[3];
+		std::vector<unsigned char> mvAlphaMap;	//Small copy of the alpha, empty if all of it is opaque
+		int mlAlphaMapWidth;
+		int mlAlphaMapHeight;
 
 		float mfTimeCount;
 		float mfTimeDir;

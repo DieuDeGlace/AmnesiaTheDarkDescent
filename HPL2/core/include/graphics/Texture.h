@@ -122,6 +122,10 @@ namespace hpl {
 		 * approximation for lighting bounces). Returns false when there is no estimate.
 		 */
 		virtual bool GetAverageColor(cColor &aColor){ return false; }
+		/**
+		 * If the texture can be seen at a texture coordinate when it is used for alpha testing. Reads a small copy, so thin details are lost.
+		 */
+		virtual bool IsOpaqueAt(float afU, float afV){ return true; }
 
 		virtual bool HasAnimation()=0;
 		virtual void NextFrame()=0;
