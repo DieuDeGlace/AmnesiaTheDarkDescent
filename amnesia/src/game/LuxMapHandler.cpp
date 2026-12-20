@@ -273,6 +273,9 @@ void cLuxMapHandler::UpdateViewportRenderProperties()
 		pToneMapping->SetActive(gpBase->mpConfigHandler->mbToneMapping);
 		pToneMapping->SetMaxBrightness(gpBase->mpConfigHandler->mfToneMappingWhite);
 	}
+
+	iAntiAliasing *pAntiAliasing = gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetAntiAliasing();
+	if(pAntiAliasing) pAntiAliasing->SetTemporalActive(gpBase->mpConfigHandler->mbTemporalAntiAliasing);
 }
 
 //-----------------------------------------------------------------------

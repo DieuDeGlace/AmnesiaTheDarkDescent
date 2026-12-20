@@ -18,7 +18,7 @@
  */
 
 /*
- * The shaders in this file are based on CMAA2.hlsl, Conservative Morphological Anti-Aliasing version 2.3
+ * The shaders in this file, except the temporal ones, are based on CMAA2.hlsl, Conservative Morphological Anti-Aliasing version 2.3
  * by Filip Strugar, https://github.com/GameTechDev/CMAA2
  *
  * Copyright (c) 2018, Intel Corporation
@@ -47,6 +47,8 @@
 
 #include "math/Math.h"
 #include "system/LowLevelSystem.h"
+
+#include <string.h>
 
 namespace hpl {
 
@@ -78,7 +80,7 @@ layout(std430, binding = 6) buffer cItems{ uvec2 gvItems[]; };		//x next item, y
 
 layout(push_constant) uniform cFrame
 {
-	ivec4 vSize;	//xy size, z the pass to get the number of groups for
+	ivec4 vSize;	//xy size, z the pass to get the number of groups for, w if the temporal part comes after this
 } gFrame;
 
 const uint kNoItem = 0xFFFFFFFF;
@@ -473,21 +475,193 @@ void main()
 
 	uint lItem = imageLoad(gFirstItemMap, vQuad).x;
 	vec4 vSum = vec4(0.0);
+	bool bLine = false;
 	for(int i=0; i<32 && lItem != kNoItem; ++i)
 	{
 		uvec2 vItem = gvItems[lItem & ((1u << 26) - 1)];
 		if((lItem >> 30) == lPlace)
 		{
-			float fWeight = (lItem & (1u << 26)) != 0 ? 1.8 : 0.8;
+			float fWeight = 0.8;
+			if((lItem & (1u << 26)) != 0)
+			{
+				fWeight = 1.8;
+				bLine = true;
+			}
 			vSum += vec4(UnpackColor(vItem.y), 1.0) * fWeight;
 		}
 		lItem = vItem.x;
 	}
 	if(vSum.a == 0.0) return;
 
-	imageStore(gColorMap, vQuad * 2 + ivec2(lPlace & 1, lPlace >> 1), vec4(sqrt(vSum.rgb / vSum.a), 1.0));
+	//The alpha tells the temporal part where there is a line, it sets it back after that
+	imageStore(gColorMap, vQuad * 2 + ivec2(lPlace & 1, lPlace >> 1), vec4(sqrt(vSum.rgb / vSum.a), bLine && gFrame.vSize.w != 0 ? 0.0 : 1.0));
 }
 )GLSL";
+
+	//-----------------------------------------------------------------------
+
+	//The temporal part is not from CMAA2. It keeps edges steady when the camera moves, by mixing them with the last frame.
+	static const char *gpAntiAliasingTemporalCommon =
+R"GLSL(#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0, rgba16f) uniform image2D gColorMap;
+layout(binding = 1, rgba8) readonly uniform image2D gDepthMap;
+layout(binding = 2) uniform sampler2D gHistoryMap;					//rgb color, a distance in meters
+layout(binding = 3, rgba16f) uniform image2D gNewHistoryMap;
+
+layout(push_constant) uniform cFrame
+{
+	vec4 vToHistory[3];		//From the view now to the view in the last frame
+	vec4 vFarPlane;			//xy half size, z distance
+	vec4 vHistoryScale;		//xy projection in the last frame, zw size of a pixel in the history
+	ivec4 vSize;			//xy size, z if there is a last frame
+} gFrame;
+)GLSL";
+
+	//-----------------------------------------------------------------------
+
+	static const char *gpAntiAliasingTemporalPass =
+R"GLSL(
+const float kHistoryAmount = 0.8;
+const float kHistoryAmountFast = 0.5;	//When it moves this many pixels or more it is only blurred by more
+const float kFastSpeed = 24.0;
+const float kLineAmount = 0.2;			//Lines are already smooth and as steady as they can be, more would only blur them
+const vec2 kContrast = vec2(0.02, 0.08);	//Nothing to steady below x
+const float kMaxDistanceDiff = 0.04;
+const float kHistorySharpness = 0.7;		//0.5 is Catmull-Rom
+
+float GetLuma(vec3 avColor){ return dot(avColor, vec3(0.299, 0.587, 0.114)); }
+
+//0-1 where 1 is the far plane, which also is used if nothing has been drawn
+float GetDepth(ivec2 avPixel)
+{
+	float fDepth = dot(imageLoad(gDepthMap, clamp(avPixel, ivec2(0), gFrame.vSize.xy - 1)).rgb, vec3(1.0, 1.0 / 255.0, 1.0 / 65025.0));
+	return fDepth > 0.0 ? fDepth : 1.0;
+}
+
+//Bicubic filter, stays sharp when the history is moved over and over
+vec3 LoadHistory(vec2 avPixel)
+{
+	vec2 vCenter = floor(avPixel - 0.5) + 0.5;
+	vec2 f = avPixel - vCenter;
+	const float a = kHistorySharpness;
+	vec2 w0 = -a * f * (1.0 - f) * (1.0 - f);
+	vec2 w1 = 1.0 + f * f * ((2.0 - a) * f - (3.0 - a));
+	vec2 w3 = -a * f * f * (1.0 - f);
+	vec2 w2 = 1.0 - w0 - w1 - w3;
+	vec2 w12 = w1 + w2;
+
+	vec2 vMul = gFrame.vHistoryScale.zw;
+	vec2 vMin = 0.5 * vMul, vMax = (vec2(gFrame.vSize.xy) - 0.5) * vMul;
+	vec2 v0 = clamp((vCenter - 1.0) * vMul, vMin, vMax);
+	vec2 v12 = clamp((vCenter + w2 / w12) * vMul, vMin, vMax);
+	vec2 v3 = clamp((vCenter + 2.0) * vMul, vMin, vMax);
+
+	//The corners matter so little that they are left out
+	vec4 vSum = vec4(textureLod(gHistoryMap, v12, 0.0).rgb, 1.0) * (w12.x * w12.y);
+	vSum += vec4(textureLod(gHistoryMap, vec2(v12.x, v0.y), 0.0).rgb, 1.0) * (w12.x * w0.y);
+	vSum += vec4(textureLod(gHistoryMap, vec2(v12.x, v3.y), 0.0).rgb, 1.0) * (w12.x * w3.y);
+	vSum += vec4(textureLod(gHistoryMap, vec2(v0.x, v12.y), 0.0).rgb, 1.0) * (w0.x * w12.y);
+	vSum += vec4(textureLod(gHistoryMap, vec2(v3.x, v12.y), 0.0).rgb, 1.0) * (w3.x * w12.y);
+	return vSum.rgb / vSum.a;
+}
+
+void main()
+{
+	ivec2 vPixel = ivec2(gl_GlobalInvocationID.xy);
+	if(any(greaterThanEqual(vPixel, gFrame.vSize.xy))) return;
+
+	//////////////////////////
+	//What is around the pixel. At an edge the pixel moves like what is closest.
+	vec4 vColorLine = imageLoad(gColorMap, vPixel);
+	vec3 vColor = vColorLine.rgb;
+	vec3 vMin = vColor, vMax = vColor;
+	float fNoLine = vColorLine.a;
+	for(int i=0; i<9; ++i)
+	{
+		if(i == 4) continue;
+		vec4 vNear = imageLoad(gColorMap, clamp(vPixel + ivec2(i % 3, i / 3) - 1, ivec2(0), gFrame.vSize.xy - 1));
+		vMin = min(vMin, vNear.rgb);
+		vMax = max(vMax, vNear.rgb);
+		fNoLine = min(fNoLine, vNear.a);
+	}
+
+	float fDepth = GetDepth(vPixel);
+	ivec2 vClosest = vPixel;
+	for(int i=0; i<4; ++i)
+	{
+		ivec2 vPos = vPixel + ivec2((i & 1) * 2 - 1, (i & 2) - 1);
+		float fNearDepth = GetDepth(vPos);
+		if(fNearDepth < fDepth){ fDepth = fNearDepth; vClosest = vPos; }
+	}
+	vec4 vNewHistory = vec4(vColor, fDepth * gFrame.vFarPlane.z);
+
+	//////////////////////////
+	//Where it was in the last frame
+	float fAmount = smoothstep(kContrast.x, kContrast.y, GetLuma(vMax - vMin));
+	if(gFrame.vSize.z != 0 && fAmount > 0.0)
+	{
+		vec2 vScreenPos = (vec2(vClosest) + 0.5) / vec2(gFrame.vSize.xy) * 2.0 - 1.0;
+		vec4 vPos = vec4(vec3(vScreenPos * gFrame.vFarPlane.xy, -gFrame.vFarPlane.z) * fDepth, 1.0);
+		vec3 vOldPos = vec3(dot(gFrame.vToHistory[0], vPos), dot(gFrame.vToHistory[1], vPos), dot(gFrame.vToHistory[2], vPos));
+		float fDistance = max(-vOldPos.z, 0.001);
+		vec2 vMove = ((vOldPos.xy * gFrame.vHistoryScale.xy / fDistance) * 0.5 + 0.5) * vec2(gFrame.vSize.xy) - (vec2(vClosest) + 0.5);
+		vec2 vOldPixel = vec2(vPixel) + 0.5 + vMove;
+
+		if(all(greaterThan(vOldPixel, vec2(0.5))) && all(lessThan(vOldPixel, vec2(gFrame.vSize.xy) - 0.5)))
+		{
+			//Something else was there if the distance is wrong. Either it has moved, or it was behind something.
+			vec4 vDiff = abs(textureGather(gHistoryMap, vOldPixel * gFrame.vHistoryScale.zw, 3) / fDistance - 1.0);
+			if(min(min(vDiff.x, vDiff.y), min(vDiff.z, vDiff.w)) < kMaxDistanceDiff)
+			{
+				fAmount *= mix(kHistoryAmount, kHistoryAmountFast, min(length(vMove) / kFastSpeed, 1.0)) * (fNoLine == 0.0 ? kLineAmount : 1.0);
+
+				//Colors that are not here now can not be used. Mixed as light.
+				vec3 vHistory = clamp(LoadHistory(vOldPixel), vMin, vMax);
+				vNewHistory.rgb = sqrt(mix(vColor * vColor, vHistory * vHistory, fAmount));
+			}
+		}
+	}
+
+	imageStore(gNewHistoryMap, vPixel, vNewHistory);
+}
+)GLSL";
+
+	//-----------------------------------------------------------------------
+
+	static const char *gpAntiAliasingTemporalCopyPass =
+R"GLSL(
+void main()
+{
+	ivec2 vPixel = ivec2(gl_GlobalInvocationID.xy);
+	if(any(greaterThanEqual(vPixel, gFrame.vSize.xy))) return;
+	imageStore(gColorMap, vPixel, vec4(imageLoad(gNewHistoryMap, vPixel).rgb, 1.0));
+}
+)GLSL";
+
+	//-----------------------------------------------------------------------
+
+	enum eAntiAliasingTemporalBinding
+	{
+		eAntiAliasingTemporalBinding_Color,
+		eAntiAliasingTemporalBinding_Depth,
+		eAntiAliasingTemporalBinding_History,
+		eAntiAliasingTemporalBinding_NewHistory,
+		eAntiAliasingTemporalBinding_LastEnum
+	};
+
+	/**
+	 * Same layout as cFrame in the temporal shaders
+	 */
+	class cAntiAliasingTemporalGpuFrame
+	{
+	public:
+		float mvToHistory[12];
+		float mvFarPlane[4];
+		float mvHistoryScale[4];
+		int mvSize[4];
+	};
 
 	//-----------------------------------------------------------------------
 
@@ -527,6 +701,12 @@ void main()
 		mpDevice = NULL;
 		mbFormatWarned = false;
 		mbNoMemory = false;
+		mHistorySampler = VK_NULL_HANDLE;
+		mvHistorySize = cVector2l(0,0);
+		mlHistoryIdx = 0;
+		mbHistoryUsed = false;
+		mlHistoryFrame = 0;
+		mbTemporalActive = true;
 		mvBufferSize = cVector2l(0,0);
 		mBuffer = VK_NULL_HANDLE;
 		mpBufferAlloc = NULL;
@@ -562,6 +742,7 @@ void main()
 			Destroy();
 			return false;
 		}
+		if(CreateTemporalPasses()==false) Warning("Could not create the temporal part of the anti aliasing\n");
 		return true;
 	}
 
@@ -577,13 +758,15 @@ void main()
 		mGroupNumPass.Destroy();
 		mShapePass.Destroy();
 		mApplyPass.Destroy();
+		mTemporalPass.Destroy();
+		mTemporalCopyPass.Destroy();
 		mpDevice = NULL;
 		mpGfx = NULL;
 	}
 
 	//-----------------------------------------------------------------------
 
-	void cVulkanAntiAliasing::Render(const cVector2l& avSize, iTexture *apColor)
+	void cVulkanAntiAliasing::Render(const cVector2l& avSize, iTexture *apColor, const cAntiAliasingCamera *apCamera)
 	{
 		if(mpDevice==NULL || mbNoMemory) return;
 
@@ -600,11 +783,29 @@ void main()
 		VkCommandBuffer cmd = mpGfx->GetCommandBuffer();
 		if(SetupBuffers(cmd, avSize)==false) return;
 
-		mpGfx->WriteFrameTimer(eVulkanFrameTimer_AntiAliasingStart);
+		//Only for the first view in a frame
+		const bool bTemporal =	apCamera && mbTemporalActive && mTemporalCopyPass.IsCreated() && cVulkanTexture::GetStorageView(apCamera->mpDepth) &&
+								(mbHistoryUsed==false || mlHistoryFrame != mpDevice->GetFrameCount());
 
-		cAntiAliasingGpuFrame vFrames[2] = { { { avSize.x, avSize.y, 0, 0 } }, { { avSize.x, avSize.y, 1, 0 } } };
+		mpGfx->WriteFrameTimer(eVulkanFrameTimer_AntiAliasingStart);
+		RenderSpatial(cmd, avSize, colorView, bTemporal);
+		if(bTemporal) RenderTemporal(cmd, avSize, colorView, *apCamera);
+		mpGfx->WriteFrameTimer(eVulkanFrameTimer_AntiAliasingEnd);
+	}
+
+	//-----------------------------------------------------------------------
+
+	//////////////////////////////////////////////////////////////////////////
+	// PRIVATE METHODS
+	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cVulkanAntiAliasing::RenderSpatial(VkCommandBuffer aCmd, const cVector2l& avSize, VkImageView aColorView, bool abMarkLines)
+	{
+		cAntiAliasingGpuFrame vFrames[2] = { { { avSize.x, avSize.y, 0, 0 } }, { { avSize.x, avSize.y, 1, abMarkLines ? 1 : 0 } } };
 		cVulkanComputeResources resources;
-		resources.SetImage(eAntiAliasingBinding_Color, colorView);
+		resources.SetImage(eAntiAliasingBinding_Color, aColorView);
 		resources.SetImage(eAntiAliasingBinding_Edges, mEdgeImage.mView);
 		resources.SetImage(eAntiAliasingBinding_FirstItem, mFirstItemImage.mView);
 		resources.SetBuffer(eAntiAliasingBinding_Counters, mBuffer, 0, glCountersSize);
@@ -614,7 +815,7 @@ void main()
 		// Edges
 		const int lGroupSize = glQuadsPerGroup * 2;
 		resources.SetConstants(&vFrames[0], sizeof(cAntiAliasingGpuFrame));
-		mEdgePass.Dispatch(cmd, resources, (unsigned int)(avSize.x + lGroupSize-1) / lGroupSize, (unsigned int)(avSize.y + lGroupSize-1) / lGroupSize);
+		mEdgePass.Dispatch(aCmd, resources, (unsigned int)(avSize.x + lGroupSize-1) / lGroupSize, (unsigned int)(avSize.y + lGroupSize-1) / lGroupSize);
 
 		////////////////////////////
 		// Shapes, and then the new colors
@@ -622,21 +823,101 @@ void main()
 		for(int i=0; i<2; ++i)
 		{
 			resources.SetConstants(&vFrames[i], sizeof(cAntiAliasingGpuFrame));
-			cVulkanDevice::AddComputeBarrier(cmd);
-			mGroupNumPass.Dispatch(cmd, resources, 1);
+			cVulkanDevice::AddComputeBarrier(aCmd);
+			mGroupNumPass.Dispatch(aCmd, resources, 1);
 			mpGfx->FullBarrier();	//The number of groups is not read by a shader
-			pPasses[i]->DispatchIndirect(cmd, resources, mBuffer, 0);
+			pPasses[i]->DispatchIndirect(aCmd, resources, mBuffer, 0);
 		}
 
 		mpGfx->FullBarrier();
-		mpGfx->WriteFrameTimer(eVulkanFrameTimer_AntiAliasingEnd);
 	}
 
 	//-----------------------------------------------------------------------
 
-	//////////////////////////////////////////////////////////////////////////
-	// PRIVATE METHODS
-	//////////////////////////////////////////////////////////////////////////
+	void cVulkanAntiAliasing::RenderTemporal(VkCommandBuffer aCmd, const cVector2l& avSize, VkImageView aColorView, const cAntiAliasingCamera& aCamera)
+	{
+		VkImageView depthView = cVulkanTexture::GetStorageView(aCamera.mpDepth);
+
+		//The history can only be used if it is from the last frame
+		const unsigned int lFrame = mpDevice->GetFrameCount();
+		const bool bHasHistory = mbHistoryUsed && mlHistoryFrame + 1 == lFrame && mvHistorySize == avSize;
+
+		if(mvHistorySize != avSize)
+		{
+			for(int i=0; i<2; ++i) mvHistoryImage[i].Destroy(mpDevice);
+			mbHistoryUsed = false;
+			mvHistorySize = avSize;
+			for(int i=0; i<2; ++i)
+			{
+				if(mvHistoryImage[i].Create(mpDevice, aCmd, avSize.x, avSize.y, 1, VK_FORMAT_R16G16B16A16_SFLOAT)) continue;
+
+				Warning("There is no memory for the temporal part of the anti aliasing\n");
+				mvHistorySize = cVector2l(0,0);
+				mbTemporalActive = false;
+				return;
+			}
+		}
+
+		////////////////////////////
+		// Set up data
+		const cMatrixf mtxToHistory = cMath::MatrixMul(m_mtxHistoryView, cMath::MatrixInverse(aCamera.m_mtxView));
+		cAntiAliasingTemporalGpuFrame frame = {};
+		memcpy(frame.mvToHistory, mtxToHistory.v, sizeof(frame.mvToHistory));
+		frame.mvFarPlane[0] = aCamera.mfFarPlane / aCamera.m_mtxProjection.m[0][0];
+		frame.mvFarPlane[1] = aCamera.mfFarPlane / aCamera.m_mtxProjection.m[1][1];
+		frame.mvFarPlane[2] = aCamera.mfFarPlane;
+		frame.mvHistoryScale[0] = m_mtxHistoryProjection.m[0][0];
+		frame.mvHistoryScale[1] = m_mtxHistoryProjection.m[1][1];
+		frame.mvHistoryScale[2] = 1.0f / (float)avSize.x;
+		frame.mvHistoryScale[3] = 1.0f / (float)avSize.y;
+		frame.mvSize[0] = avSize.x;
+		frame.mvSize[1] = avSize.y;
+		frame.mvSize[2] = bHasHistory ? 1 : 0;
+
+		cVulkanComputeResources resources;
+		resources.SetConstants(&frame, sizeof(frame));
+		resources.SetImage(eAntiAliasingTemporalBinding_Color, aColorView);
+		resources.SetImage(eAntiAliasingTemporalBinding_Depth, depthView);
+		resources.SetImage(eAntiAliasingTemporalBinding_History, mvHistoryImage[mlHistoryIdx].mView, mHistorySampler);
+		resources.SetImage(eAntiAliasingTemporalBinding_NewHistory, mvHistoryImage[1 - mlHistoryIdx].mView);
+
+		////////////////////////////
+		// Render
+		const unsigned int lGroupsX = (unsigned int)(avSize.x + 7) / 8;
+		const unsigned int lGroupsY = (unsigned int)(avSize.y + 7) / 8;
+		mTemporalPass.Dispatch(aCmd, resources, lGroupsX, lGroupsY);
+		cVulkanDevice::AddComputeBarrier(aCmd);
+		mTemporalCopyPass.Dispatch(aCmd, resources, lGroupsX, lGroupsY);
+		mpGfx->FullBarrier();
+
+		////////////////////////////
+		// Save for the next frame
+		mlHistoryIdx = 1 - mlHistoryIdx;
+		mbHistoryUsed = true;
+		mlHistoryFrame = lFrame;
+		m_mtxHistoryView = aCamera.m_mtxView;
+		m_mtxHistoryProjection = aCamera.m_mtxProjection;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanAntiAliasing::CreateTemporalPasses()
+	{
+		cVulkanComputeBinding vBindings[eAntiAliasingTemporalBinding_LastEnum];
+		for(int i=0; i<eAntiAliasingTemporalBinding_LastEnum; ++i) vBindings[i] = cVulkanComputeBinding(i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+		vBindings[eAntiAliasingTemporalBinding_History].mType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+
+		cVulkanSamplerKey samplerKey;
+		samplerKey.mlMinFilter = VK_FILTER_LINEAR;
+		samplerKey.mlMagFilter = VK_FILTER_LINEAR;
+		for(int i=0; i<3; ++i) samplerKey.mlWrap[i] = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		mHistorySampler = mpGfx->GetSampler(samplerKey);
+
+		const tString sCommon = gpAntiAliasingTemporalCommon;
+		const unsigned int lSize = sizeof(cAntiAliasingTemporalGpuFrame);
+		return	mTemporalPass.Create(mpDevice, mpGfx->GetShaderCompiler(), sCommon + gpAntiAliasingTemporalPass, "AntiAliasingTemporal", vBindings, eAntiAliasingTemporalBinding_LastEnum, lSize) &&
+				mTemporalCopyPass.Create(mpDevice, mpGfx->GetShaderCompiler(), sCommon + gpAntiAliasingTemporalCopyPass, "AntiAliasingTemporalCopy", vBindings, eAntiAliasingTemporalBinding_LastEnum, lSize);
+	}
 
 	//-----------------------------------------------------------------------
 
@@ -700,6 +981,10 @@ void main()
 		mpDevice->DeferDelete(eVulkanDeferredType_Buffer, (unsigned long long)mBuffer, mpBufferAlloc);
 		mBuffer = VK_NULL_HANDLE;
 		mpBufferAlloc = NULL;
+
+		for(int i=0; i<2; ++i) mvHistoryImage[i].Destroy(mpDevice);
+		mvHistorySize = cVector2l(0,0);
+		mbHistoryUsed = false;
 	}
 
 	//-----------------------------------------------------------------------

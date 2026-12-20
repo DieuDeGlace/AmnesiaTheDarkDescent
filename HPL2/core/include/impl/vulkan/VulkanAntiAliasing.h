@@ -31,6 +31,8 @@ namespace hpl {
 
 	/**
 	 * Conservative Morphological Anti-Aliasing 2 by Intel, in compute. Only pixels at edges are changed.
+	 * After that edges are mixed with the last frame, so that they do not crawl when the camera moves. There are no motion
+	 * vectors, so it is only done for things that do not move by themselves.
 	 */
 	class cVulkanAntiAliasing : public iAntiAliasing
 	{
@@ -41,10 +43,16 @@ namespace hpl {
 		bool Init(cLowLevelGraphicsVulkan *apGfx, cVulkanDevice *apDevice);
 		void Destroy();
 
-		void Render(const cVector2l& avSize, iTexture *apColor);
+		void SetTemporalActive(bool abX){ mbTemporalActive = abX;}
+		bool IsTemporalActive(){ return mbTemporalActive;}
+
+		void Render(const cVector2l& avSize, iTexture *apColor, const cAntiAliasingCamera *apCamera=NULL);
 
 	private:
 		bool CreatePass(cVulkanCompute& aPass, const tString& asName, const char *asSource);
+		void RenderSpatial(VkCommandBuffer aCmd, const cVector2l& avSize, VkImageView aColorView, bool abMarkLines);
+		void RenderTemporal(VkCommandBuffer aCmd, const cVector2l& avSize, VkImageView aColorView, const cAntiAliasingCamera& aCamera);
+		bool CreateTemporalPasses();
 		bool SetupBuffers(VkCommandBuffer aCmd, const cVector2l& avSize);
 		void DestroyBuffers();
 
@@ -66,6 +74,20 @@ namespace hpl {
 		void *mpBufferAlloc;
 		VkDeviceSize mvListOffset[3];
 		VkDeviceSize mvListSize[3];
+
+		////////////////////////////
+		// Last frame
+		cVulkanCompute mTemporalPass;
+		cVulkanCompute mTemporalCopyPass;
+		VkSampler mHistorySampler;
+		cVulkanComputeImage mvHistoryImage[2];	//Color and distance
+		cVector2l mvHistorySize;
+		int mlHistoryIdx;						//The one with the last frame
+		bool mbHistoryUsed;
+		unsigned int mlHistoryFrame;
+		cMatrixf m_mtxHistoryView;
+		cMatrixf m_mtxHistoryProjection;
+		bool mbTemporalActive;
 	};
 
 	//-----------------------------------------

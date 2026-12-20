@@ -193,7 +193,19 @@ Measured at 1920x1080 on a Radeon PRO W6600: 0.05-0.09 ms for views without text
 everywhere. `hpl.log` has the time in the game. 83-85% of the jaggedness is gone for lines that are nearly horizontal or vertical, 70%
 at 25 degrees and 40% at 45 degrees.
 
-It only knows the current frame, so thin things can still shimmer when the camera moves.
+It only knows the current frame, so thin things would still shimmer when the camera moves. The temporal part after it mixes such
+pixels with the last frame:
+
+- Only where there is contrast, and only a little (20%) at the lines CMAA2 has smoothed, since those already are steady.
+- The place in the last frame comes from the depth and the two cameras. The camera is not jittered and there are no motion vectors.
+- The last frame is not used if it was off screen, or if the distance there was another one (it has moved, or was behind something).
+  Its color is also limited to the colors that are around the pixel now, so things that move by themselves leave no trail. They
+  are not kept steady either.
+- When the picture moves fast less of the last frame is used, as it only would blur.
+
+In the test 64-70% of the flicker of bars thinner than a pixel is left when walking or turning slowly, 91% when turning fast, and fine
+patterns stay as sharp as without it except when turning fast (87%). It takes 0.27 ms at 1920x1080, at most 0.45 ms with details in every
+pixel. `TemporalAntiAliasing="false"` under `Graphics` in `main_settings.cfg` turns only this part off.
 
 ## Tests
 
@@ -204,7 +216,8 @@ It only knows the current frame, so thin things can still shimmer when the camer
   physical light, a chandelier in a room (look at the pictures), and the color and alpha of compressed textures.
 - `VulkanToneMappingTest`: dark colors stay the same, bright ones are not cut off, and blending to the float buffer.
 - `VulkanAntiAliasingTest [picture] [result]`: edges in all directions get closer to the perfect edge, straight edges and faint
-  details do not change, and too many edges are harmless. With a raw 1920x1080 RGBA picture it smooths and times that one.
+  details do not change, and too many edges are harmless. With a moving camera
+  thin bars flicker less, patterns stay sharp and a moving box leaves no trail. With a raw 1920x1080 RGBA picture it smooths and times that one.
 
 The first two run in hardware and software, all with validation on.
 

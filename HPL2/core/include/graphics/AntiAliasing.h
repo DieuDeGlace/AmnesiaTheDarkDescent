@@ -29,6 +29,20 @@ namespace hpl {
 	//-----------------------------------------
 
 	/**
+	 * What the scene was seen with, to find where things were in the last frame.
+	 */
+	class cAntiAliasingCamera
+	{
+	public:
+		cMatrixf m_mtxView;
+		cMatrixf m_mtxProjection;
+		float mfFarPlane;
+		iTexture *mpDepth;	//From the G-buffer
+	};
+
+	//-----------------------------------------
+
+	/**
 	 * Smooths jagged edges in the finished scene. Used for the edge smooth setting instead of the
 	 * original effect if the backend has it.
 	 */
@@ -38,9 +52,15 @@ namespace hpl {
 		virtual ~iAntiAliasing(){}
 
 		/**
+		 * If edges are also kept steady with the help of the last frames. Needs the camera when rendering.
+		 */
+		virtual void SetTemporalActive(bool abX)=0;
+		virtual bool IsTemporalActive()=0;
+
+		/**
 		 * Changes the colors in the texture, which must be ePixelFormat_RGBA16 with all colors 0-1 (after tone mapping).
 		 */
-		virtual void Render(const cVector2l& avSize, iTexture *apColor)=0;
+		virtual void Render(const cVector2l& avSize, iTexture *apColor, const cAntiAliasingCamera *apCamera=NULL)=0;
 	};
 
 	//-----------------------------------------

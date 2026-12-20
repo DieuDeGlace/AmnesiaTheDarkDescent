@@ -2157,7 +2157,12 @@ namespace hpl {
 
 		START_RENDER_PASS(AntiAliasing);
 
-		pAntiAliasing->Render(mvRenderTargetSize, mpAccumBufferTexture);
+		cAntiAliasingCamera camera;
+		camera.m_mtxView = mpCurrentFrustum->GetViewMatrix();
+		camera.m_mtxProjection = mpCurrentFrustum->GetProjectionMatrix();
+		camera.mfFarPlane = mpCurrentFrustum->GetFarPlane();
+		camera.mpDepth = GetBufferTexture(2);
+		pAntiAliasing->Render(mvRenderTargetSize, mpAccumBufferTexture, &camera);
 
 		END_RENDER_PASS();
 	}
