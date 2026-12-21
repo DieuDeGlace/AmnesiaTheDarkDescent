@@ -57,13 +57,15 @@ namespace hpl {
 	{
 	public:
 		cLightingSettings() :	mQuality(eLightingQuality_Medium), mbShadows(true), mShadowQuality(eShadowMapQuality_Medium),
-								mShadowResolution(eShadowMapResolution_High), mbPhysicalLight(true), mbSoftwareRays(false) {}
+								mShadowResolution(eShadowMapResolution_High), mbPhysicalLight(true), mfFogStrength(0),
+								mbSoftwareRays(false) {}
 
 		eLightingQuality mQuality;					//Indirect light: size of the probe grid, number of rays and screen resolution
 		bool mbShadows;								//If there are any ray traced shadows
 		eShadowMapQuality mShadowQuality;			//Edges of the ray traced shadows: hard, soft or soft with more rays
 		eShadowMapResolution mShadowResolution;		//Screen resolution the shadow rays are traced in
 		bool mbPhysicalLight;						//Light comes from the flames of lamps and is added up in linear space. Lights that fake indirect light are toned down.
+		float mfFogStrength;						//Haze that glows around flames, 1 is normal and 0 is none. Only with physical light.
 		bool mbSoftwareRays;						//Do not use ray tracing hardware even if there is any
 	};
 

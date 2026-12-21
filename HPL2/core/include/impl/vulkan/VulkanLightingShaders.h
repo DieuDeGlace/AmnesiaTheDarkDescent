@@ -64,7 +64,7 @@ layout(std140, row_major, binding = 0) uniform cFrame
 {
 	mat4 mtxInvView;
 	vec4 vCameraPos;
-	vec4 vFarPlane;			//xy half size of the far plane, z distance to it
+	vec4 vFarPlane;			//xy half size of the far plane, z distance to it, w strength of the haze around flames
 	ivec4 vScreen;			//xy size, z shadow scale, w shadow rays for each light
 	ivec4 vShadowSize;		//xy size, z if shadows are soft, w if there is a specular texture
 	ivec4 vProbeBase;		//xyz cell of the first probe, w rays for each probe
@@ -907,6 +907,133 @@ void main()
 
 	//-----------------------------------------
 
+	//Light that the haze in the air around flames sends to the camera. Only in a fourth of the resolution, since it has no fine details.
+	//
+	//Without shadows the sum along the view ray has an exact solution. For the shadows each pixel tests one point on the ray for each
+	//flame. All 8x8 pixels use different points, and the filter puts them together.
+	static const char *gpLightingFogPass =
+R"GLSL(
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 23, rgba16f) writeonly uniform image2D gFogMap;	//w is the distance along the view direction
+
+const float kHaze = 0.0045;			//How much of the light one meter of air sends to the camera
+const float kFlameSizeSqr = 0.04;	//Keeps the middle of a flame from getting too bright
+const float kMinLight = 0.00003;	//Less than this can not be seen
+const float kFewRays = 4.0;			//About as many flames as get a ray in each pixel
+
+//Spreads the 64 patterns so that any 8x8 pixels have one of each, and any 4x4 are spread out too
+int GetPattern(ivec2 avPixel)
+{
+	const int vPattern[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+	const int vBlock[4] = int[4](0, 2, 3, 1);
+	return vPattern[(avPixel.y & 3) * 4 + (avPixel.x & 3)] * 4 + vBlock[((avPixel.y >> 2) & 1) * 2 + ((avPixel.x >> 2) & 1)];
+}
+
+//The part of the view ray that a flame reaches: x is where it is closest, y the distance to the flame there, zw the angles to the ends
+bool GetSegment(cLight aLight, vec3 avDir, float afLength, out vec4 avSegment)
+{
+	vec3 vToLight = aLight.vPosRadius.xyz - gFrame.vCameraPos.xyz;
+	float fMiddle = dot(vToLight, avDir);
+	float fDistSqr = max(dot(vToLight, vToLight) - fMiddle * fMiddle, 0.0);
+	float fRadiusSqr = aLight.vPosRadius.w * aLight.vPosRadius.w;
+	if(fDistSqr >= fRadiusSqr) return false;
+
+	float fHalf = sqrt(fRadiusSqr - fDistSqr);
+	float fStart = max(fMiddle - fHalf, 0.0);
+	float fEnd = min(fMiddle + fHalf, afLength);
+	if(fEnd <= fStart) return false;
+
+	float fDist = sqrt(fDistSqr + kFlameSizeSqr);
+	avSegment = vec4(fMiddle, fDist, atan((fStart - fMiddle) / fDist), atan((fEnd - fMiddle) / fDist));
+	return true;
+}
+
+vec3 GetHaze(cLight aLight, vec4 avSegment, float afLength)
+{
+	//The light fades out at the radius. Where the ray is closest to the flame stands in for all of it.
+	float fClosest = max(max(-avSegment.x, avSegment.x - afLength), 0.0);
+	float fPart = (avSegment.y * avSegment.y - kFlameSizeSqr + fClosest * fClosest) / (aLight.vPosRadius.w * aLight.vPosRadius.w);
+	float fEdge = max(1.0 - fPart * fPart, 0.0);
+	return aLight.vDiffuse.rgb * (gFrame.vFarPlane.w * kHaze * fEdge * fEdge * (avSegment.w - avSegment.z) / avSegment.y);
+}
+
+void main()
+{
+	ivec2 vPixel = ivec2(gl_GlobalInvocationID.xy);
+	if(any(greaterThanEqual(vPixel, imageSize(gFogMap)))) return;
+
+	ivec2 vScreenPixel = min(vPixel * 4 + 2, gFrame.vScreen.xy - 1);
+	float fDepth = GetDepth(vScreenPixel);
+	if(fDepth <= 0.0001) fDepth = 1.0;		//Nothing there, the air goes on
+	vec3 vViewPos = GetViewPos(vScreenPixel, fDepth);
+	float fLength = length(vViewPos);
+	vec3 vDir = mat3(gFrame.mtxInvView) * (vViewPos / fLength);
+
+	////////////////////////////
+	// Weak flames share rays, so first find out how much light there is
+	float fTotal = 0.0;
+	vec4 vSegment;
+	for(int i = 0; i < gFrame.vProbeDims.w; ++i)
+	{
+		if(int(gvLights[i].vParams.y) != kLightType_Flame || GetSegment(gvLights[i], vDir, fLength, vSegment) == false) continue;
+		vec3 vHaze = GetHaze(gvLights[i], vSegment, fLength);
+		fTotal += max(vHaze.r, max(vHaze.g, vHaze.b));
+	}
+
+	vec3 vSum = vec3(0.0);
+	int lPattern = GetPattern(vPixel);
+	for(int i = 0; fTotal > kMinLight && i < gFrame.vProbeDims.w; ++i)
+	{
+		if(int(gvLights[i].vParams.y) != kLightType_Flame || GetSegment(gvLights[i], vDir, fLength, vSegment) == false) continue;
+		vec3 vHaze = GetHaze(gvLights[i], vSegment, fLength);
+		float fHaze = max(vHaze.r, max(vHaze.g, vHaze.b));
+
+		//The brighter a flame the more pixels trace a ray to it. Those stand in for the ones that did not.
+		float fChance = min(fHaze * kFewRays / fTotal, 1.0);
+		if(fract((float(lPattern) + 0.5) / 64.0 + float(i) * 0.61803399) >= fChance) continue;
+
+		//Points are closer together near the flame, just like the light is
+		float fPoint = fract((float(lPattern) + 0.5) * 0.61803399 + float(i) * 0.38196601);
+		float fDistance = vSegment.x + vSegment.y * tan(mix(vSegment.z, vSegment.w, fPoint));
+		vec3 vPos = gFrame.vCameraPos.xyz + vDir * clamp(fDistance, 0.0, max(fLength - 0.05, 0.0));
+		if(IsLightVisible(vPos, gvLights[i].vShadowSource.xyz, gvLights[i].vShadowSource.w)) vSum += vHaze / fChance;
+	}
+	imageStore(gFogMap, vPixel, vec4(vSum, -vViewPos.z));
+}
+)GLSL";
+
+	//-----------------------------------------
+
+	//Averages 8x8 pixels, that is all points on the view ray. Pixels at another distance count less.
+	static const char *gpLightingFogFilterPass =
+R"GLSL(
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 23, rgba16f) readonly uniform image2D gFogMap;
+layout(binding = 24, rgba16f) writeonly uniform image2D gFilteredFogMap;
+
+void main()
+{
+	ivec2 vPixel = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 vSize = imageSize(gFogMap);
+	if(any(greaterThanEqual(vPixel, vSize))) return;
+
+	float fDistance = imageLoad(gFogMap, vPixel).w;
+	vec4 vSum = vec4(0.0);
+	for(int y = -4; y < 4; ++y)
+	for(int x = -4; x < 4; ++x)
+	{
+		vec4 vFog = imageLoad(gFogMap, clamp(vPixel + ivec2(x, y), ivec2(0), vSize - 1));
+		float fDiff = (vFog.w - fDistance) / (0.2 + fDistance * 0.2);
+		vSum += vec4(vFog.rgb, 1.0) / (1.0 + fDiff * fDiff * 4.0);
+	}
+	imageStore(gFilteredFogMap, vPixel, vec4(vSum.rgb / vSum.w, fDistance));
+}
+)GLSL";
+
+	//-----------------------------------------
+
 	//Adds the indirect light and the shadow lights to the accumulation buffer, in full resolution
 	static const char *gpLightingComposePass =
 R"GLSL(
@@ -923,6 +1050,7 @@ layout(binding = 16, rgba8) readonly uniform image2D gSpecularMap;
 layout(binding = 17, rgba16f) uniform image2D gAccumBuffer;
 layout(binding = 21, rgba32ui) readonly uniform uimage2D gShadowMap;
 layout(binding = 20) uniform sampler1D gFalloffMap;
+layout(binding = 24, rgba16f) readonly uniform image2D gFogMap;
 
 vec3 GetIndirectLight(vec3 avPos, vec3 avNormal, vec3 avToCamera)
 {
@@ -973,13 +1101,48 @@ void GetShadowSamples(ivec2 avPixel, vec3 avViewPos, vec3 avViewNormal, out uvec
 	avWeights /= avWeights.x + avWeights.y + avWeights.z + avWeights.w;
 }
 
+//The four closest pixels of the haze, mostly from those at the same distance
+vec3 GetFog(ivec2 avPixel, float afDistance)
+{
+	if(gFrame.vFarPlane.w <= 0.0) return vec3(0.0);
+
+	vec2 vFogPos = (vec2(avPixel) - 2.0) / 4.0;
+	ivec2 vBase = ivec2(floor(vFogPos));
+	vec2 vFrac = vFogPos - vec2(vBase);
+	vec4 vSum = vec4(0.0);
+	for(int i = 0; i < 4; ++i)
+	{
+		ivec2 vStep = ivec2(i & 1, i >> 1);
+		vec4 vFog = imageLoad(gFogMap, clamp(vBase + vStep, ivec2(0), imageSize(gFogMap) - 1));
+		vec2 vPart = mix(1.0 - vFrac, vFrac, vec2(vStep));
+		float fDiff = (vFog.w - afDistance) / (0.2 + afDistance * 0.1);
+		vSum += vec4(vFog.rgb, 1.0) * ((vPart.x * vPart.y + 0.001) / (1.0 + fDiff * fDiff * 16.0));
+	}
+	return vSum.rgb / vSum.w;
+}
+
+//The screen only has 8 bits, some noise hides the steps in dark gradients
+void AddLight(ivec2 avPixel, vec3 avLight)
+{
+	float fDither = fract(52.9829189 * fract(dot(vec2(avPixel), vec2(0.06711056, 0.00583715)))) - 0.5;
+	vec4 vAccum = imageLoad(gAccumBuffer, avPixel);
+	vec3 vAdded = IsPhysical() ? pow(ToLinear(vAccum.rgb) + avLight, vec3(1.0 / 2.2)) - vAccum.rgb : avLight;
+	vAccum.rgb += max(vAdded + fDither / 255.0, vec3(0.0));
+	imageStore(gAccumBuffer, avPixel, vAccum);
+}
+
 void main()
 {
 	ivec2 vPixel = ivec2(gl_GlobalInvocationID.xy);
 	if(any(greaterThanEqual(vPixel, gFrame.vScreen.xy))) return;
 
 	float fDepth = GetDepth(vPixel);
-	if(fDepth <= 0.0001) return;
+	if(fDepth <= 0.0001)
+	{
+		//Only air
+		if(gFrame.vFarPlane.w > 0.0) AddLight(vPixel, GetFog(vPixel, gFrame.vFarPlane.z));
+		return;
+	}
 
 	vec3 vAlbedo = imageLoad(gDiffuseMap, vPixel).rgb;
 	vec3 vViewPos = GetViewPos(vPixel, fDepth);
@@ -1037,12 +1200,7 @@ void main()
 		}
 	}
 
-	//The screen only has 8 bits, some noise hides the steps in dark gradients
-	float fDither = fract(52.9829189 * fract(dot(vec2(vPixel), vec2(0.06711056, 0.00583715)))) - 0.5;
-	vec4 vAccum = imageLoad(gAccumBuffer, vPixel);
-	vec3 vAdded = bPhysical ? pow(ToLinear(vAccum.rgb) + vSum, vec3(1.0 / 2.2)) - vAccum.rgb : vSum;
-	vAccum.rgb += max(vAdded + fDither / 255.0, vec3(0.0));
-	imageStore(gAccumBuffer, vPixel, vAccum);
+	AddLight(vPixel, vSum + GetFog(vPixel, -vViewPos.z));
 }
 )GLSL";
 

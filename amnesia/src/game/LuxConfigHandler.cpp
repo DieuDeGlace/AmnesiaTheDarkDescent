@@ -101,6 +101,7 @@ void cLuxConfigHandler::LoadMainConfig()
 	mlLightingQuality =	gpBase->mpMainConfig->GetInt("Graphics", "LightingQuality", eLightingQuality_Medium);
 	mlLightingQuality =	cMath::Clamp(mlLightingQuality, 0, eLightingQuality_LastEnum-1);
 	mbPhysicalLight =	gpBase->mpMainConfig->GetBool("Graphics", "PhysicalLight", true);
+	mfLampHaze =		cMath::Clamp(gpBase->mpMainConfig->GetFloat("Graphics", "LampHaze", 1.0f), 0.0f, 4.0f);
 	mbTemporalAntiAliasing = gpBase->mpMainConfig->GetBool("Graphics", "TemporalAntiAliasing", true);
 	mbToneMapping =		gpBase->mpMainConfig->GetBool("Graphics", "ToneMapping", true);
 	mfToneMappingWhite = gpBase->mpMainConfig->GetFloat("Graphics", "ToneMappingWhite", 0.85f);
@@ -188,6 +189,7 @@ void cLuxConfigHandler::SaveMainConfig()
 	gpBase->mpMainConfig->SetInt("Graphics","ShadowResolution", mlShadowRes);
 	gpBase->mpMainConfig->SetInt("Graphics","LightingQuality", mlLightingQuality);
 	gpBase->mpMainConfig->SetBool("Graphics", "PhysicalLight", mbPhysicalLight);
+	gpBase->mpMainConfig->SetFloat("Graphics", "LampHaze", mfLampHaze);
 	gpBase->mpMainConfig->SetBool("Graphics", "TemporalAntiAliasing", mbTemporalAntiAliasing);
 	gpBase->mpMainConfig->SetBool("Graphics", "ToneMapping", mbToneMapping);
 	gpBase->mpMainConfig->SetFloat("Graphics", "ToneMappingWhite", mfToneMappingWhite);

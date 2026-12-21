@@ -19,7 +19,7 @@
 //Lighting benchmark: CPU and GPU time of the lighting layer in a synthetic hall at 1920x1080.
 //Nothing is shown on screen. Arguments, all optional: <lighting quality 0-3> <shadow quality 0-2> <shadow resolution 0-2>
 //<software rays 0-1> <radius of the lights in meters> <radius of the ring of flames in meters> <physical light 0-1>
-//<file with another scene, see cLightingTestScene::LoadScene> <file to save a picture to, raw RGBA>
+//<file with another scene, see cLightingTestScene::LoadScene> <file to save a picture to, raw RGBA> <strength of the haze, 1 is normal>
 
 #include "LightingTestScene.h"
 
@@ -50,6 +50,7 @@ int main(int argc, char *argv[])
 	if(argc > 3) settings.mShadowResolution = (eShadowMapResolution)atoi(argv[3]);
 	if(argc > 4) settings.mbSoftwareRays = atoi(argv[4]) != 0;
 	if(argc > 7) settings.mbPhysicalLight = atoi(argv[7]) != 0;
+	if(argc > 10) settings.mfFogStrength = (float)atof(argv[10]);
 	pGfx->GetLighting()->SetSettings(settings);
 
 	cLightingTestScene scene;
@@ -93,8 +94,8 @@ int main(int argc, char *argv[])
 			fCpuSum / lFrames, fTotalSum / lFrames, vTotal[lFrames/2], vTotal[lFrames*99/100], vTotal[lFrames-1]);
 
 	cVulkanLighting *pLighting = static_cast<cVulkanLighting*>(pGfx->GetLighting());
-	printf("GPU: geometry %.2f ms, probes %.2f ms, shadows %.2f ms, compose %.2f ms\n", pLighting->GetPassTime(eLightingPass_Geometry),
-			pLighting->GetPassTime(eLightingPass_Probes), pLighting->GetPassTime(eLightingPass_Shadows), pLighting->GetPassTime(eLightingPass_Compose));
+	printf("GPU: geometry %.2f ms, probes %.2f ms, shadows %.2f ms, haze %.2f ms, compose %.2f ms\n", pLighting->GetPassTime(eLightingPass_Geometry),
+			pLighting->GetPassTime(eLightingPass_Probes), pLighting->GetPassTime(eLightingPass_Shadows), pLighting->GetPassTime(eLightingPass_Fog), pLighting->GetPassTime(eLightingPass_Compose));
 
 	if(argc > 9)
 	{

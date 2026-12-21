@@ -1,10 +1,11 @@
 # Lighting: ray traced indirect light and point light shadows
 
 Vulkan only. The deferred renderer and the shadow maps of the spot lights are the same as before, and the lighting
-layer adds two things on top of them:
+layer adds three things on top of them:
 
 - **Indirect light** from a grid of probes around the camera.
 - **Shadows for point lights** (candles, torches, lamps), which the original engine does not have.
+- **Haze** that glows around flames.
 
 Rays use the ray tracing hardware (`VK_KHR_ray_query`) if there is any, and a BVH in a compute shader if not.
 
@@ -39,7 +40,8 @@ Rays use the ray tracing hardware (`VK_KHR_ray_query`) if there is any, and a BV
    `kfBounceStrength` makes up for the rest with physical light.
 3. **Shadows.** One mask with 4 bits for each of up to 16 lights. Only pixels inside the radius of a light that face the light get rays.
    The mask is then filtered along surfaces, with 8 bits for each light.
-4. **Compose.** One pass over the screen adds the direct light of all flames and shadow lights, and the indirect light.
+4. **Haze.** See below.
+5. **Compose.** One pass over the screen adds the direct light of all flames and shadow lights, the indirect light and the haze.
 
 The lights with shadows are the nearest 16 flames and point lights that use the default falloff and have no gobo. Shadows fade
 out with distance (at 18 m, or before the first light that did not get a place), so nothing pops when the selection changes.
@@ -80,6 +82,20 @@ of that still look like the original. So the picture (and only that) is lit in a
 - Other spot lights, lights with a gobo (the lantern) and lights without flames look like before.
 
 `PhysicalLight="false"` under `Graphics` in `main_settings.cfg` turns it off.
+
+## Haze
+
+The air around flames sends some of their light to the camera (`mfFogStrength`). It is only there with physical light, and only for flames:
+the lantern is right at the camera and would put a veil over the entire picture. The fog areas of the maps are not changed.
+
+- Made in a fourth of the resolution. How much light there is along a view ray has an exact solution for each flame.
+- For shadows each pixel tests one point on the view ray for each flame, closer together near the flame. 8x8 pixels test 64 different
+  points and the filter averages them. When there are many flames, weak ones only get a ray in some of the pixels.
+- Both the filter and the compose pass use the distance, so the haze stops at edges. There is no noise that changes with time.
+- The haze only adds light. It does not darken what is far away.
+
+0.19 ms on average in 25 views of real maps and 0.50 ms at most, in the rainy hall. `LampHaze` under `Graphics` in `main_settings.cfg`
+is the strength: 1 is normal, 0 turns it off, 4 is the most. Dark places near flames get a bit brighter in the picture. Gameplay light levels do not use it.
 
 ## Shadow maps and frame times
 
@@ -213,7 +229,7 @@ pixel. `TemporalAntiAliasing="false"` under `Graphics` in `main_settings.cfg` tu
   triangles tested on the CPU.
 - `VulkanLightingTest [image folder]`: renders a room and checks brightness, shadows (moved and animated objects, strength,
   edges), color bleeding, stability, light leaks, the quality levels, and that hardware and software look the same. Also
-  physical light, a chandelier in a room (look at the pictures), and the color and alpha of compressed textures.
+  haze (brightness, shadows in the air, none through walls), physical light, a chandelier in a room (look at the pictures), and the color and alpha of compressed textures.
 - `VulkanToneMappingTest`: dark colors stay the same, bright ones are not cut off, and blending to the float buffer.
 - `VulkanAntiAliasingTest [picture] [result]`: edges in all directions get closer to the perfect edge, straight edges and faint
   details do not change, and too many edges are harmless. With a moving camera

@@ -40,6 +40,7 @@ namespace hpl {
 		eLightingPass_Geometry,			//Acceleration structures
 		eLightingPass_Probes,			//Light that reaches the probes
 		eLightingPass_Shadows,			//Shadow rays and filtering
+		eLightingPass_Fog,				//Haze around flames
 		eLightingPass_Compose,			//Adds the result to the screen
 		eLightingPass_LastEnum,
 	};
@@ -51,6 +52,7 @@ namespace hpl {
 	 *
 	 * A few probes are updated each frame with rays against cVulkanLightingScene. The grid is stored in 3D textures
 	 * that wrap around, so when it moves only the probes that are new need to be filled in at once.
+	 * The haze around flames is made in a fourth of the resolution, also with shadow rays.
 	 * Shadow rays are traced in a resolution set by the options, then filtered, and all light is added in one last pass.
 	 */
 	class cVulkanLighting : public iLighting
@@ -100,11 +102,17 @@ namespace hpl {
 		 */
 		bool CreateProbeImages(VkCommandBuffer aCmd);
 		bool CreateShadowImages(VkCommandBuffer aCmd, int alWidth, int alHeight);
+		bool CreateFogImages(VkCommandBuffer aCmd, int alWidth, int alHeight);
 
 		/**
 		 * Moves the grid to the camera and makes a list of the probes to update this frame.
 		 */
 		void UpdateProbeGrid(const float *apCameraPos);
+
+		/**
+		 * If there is any haze in this frame.
+		 */
+		bool HasFog();
 
 		bool SetFrameResources(	cVulkanComputeResources& aResources, const cLightingFrame& aFrame, iTexture *apGBufferTextures[4],
 								iTexture *apFalloffMap, iFrameBuffer *apAccumBuffer);
@@ -129,6 +137,8 @@ namespace hpl {
 		cVulkanCompute mShadowPass;
 		cVulkanCompute mShadowFilterPass;
 		cVulkanCompute mShadowSmoothPass;
+		cVulkanCompute mFogPass;
+		cVulkanCompute mFogFilterPass;
 		cVulkanCompute mComposePass;
 
 		////////////////////////////
@@ -148,6 +158,13 @@ namespace hpl {
 		cVulkanComputeImage mShadowEdgeImage;	//Where there are edges, one pixel for each 8x8
 		int mlShadowWidth;
 		int mlShadowHeight;
+
+		////////////////////////////
+		// Haze around flames, straight from the rays and filtered
+		cVulkanComputeImage mFogImage;
+		cVulkanComputeImage mFilteredFogImage;
+		int mlFogWidth;
+		int mlFogHeight;
 
 		////////////////////////////
 		// GPU timers

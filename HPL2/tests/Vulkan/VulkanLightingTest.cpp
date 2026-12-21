@@ -723,6 +723,88 @@ static void TestChandelier(cLowLevelGraphicsVulkan *apGfx, const tString& asFold
 //----------------------------------------------------
 
 /**
+ * The haze around a flame, compared with a sum over many small steps along the view ray
+ */
+static void TestHaze(cTestRoom& aRoom, bool abSoftware)
+{
+	cLightingSettings settings = GetSettings(abSoftware, eShadowMapQuality_Medium, eShadowMapResolution_High);
+	settings.mbPhysicalLight = true;
+	settings.mfFogStrength = 4;
+	aRoom.SetSettings(settings);
+	TestDark(aRoom);
+
+	const cVector3f vFlame(0, 2, -1);
+	const char *pNames[5] = { "haze_off", "haze", "haze_box", "haze_wall", "haze_wall_off" };
+	std::vector<unsigned char> vPixels[5];
+	for(int i=0; i<5; ++i)
+	{
+		settings.mfFogStrength = i==0 || i==4 ? 0.0f : 4.0f;
+		aRoom.SetSettings(settings);
+		aRoom.Begin();
+		if(i>=3)	aRoom.mpLighting->AddShadowLight(GetFlame(cVector3f(0,2,-7), 1, cColor(0.5f, 1)));
+		else		aRoom.mpLighting->AddDirectLight(GetFlame(vFlame, 0, cColor(0.5f, 1)));
+		//Right below the flame, so the air under it is in the shadow
+		if(i==2) aRoom.AddCube(cVector3f(0,1.5f,-1), cVector3f(1.5f,0.1f,1.5f), true);
+		aRoom.End();
+		aRoom.Read(pNames[i]);
+		aRoom.Swap();
+		vPixels[i] = aRoom.mvPixels;
+	}
+
+	////////////////////////////
+	// Brightness, at three distances to the side of the flame
+	bool bExact = true;
+	for(int i=1; i<=3; ++i)
+	{
+		const int lX = glSize/2 + i*18, lY = glSize/2;
+		cVector3f vDir((lX+0.5f)/glSize*2-1, (lY+0.5f)/glSize*2-1, -1);
+		const float fLength = vDir.Length() * 9;	//To the wall at the back
+		vDir.Normalize();
+		double fSum = 0;
+		const int lSteps = 20000;
+		for(int j=0; j<lSteps; ++j)
+		{
+			const cVector3f vPos = aRoom.mScene.mvCamera + vDir * (fLength * (j+0.5f)/lSteps);
+			const float fDistSqr = cMath::Vector3DistSqr(vPos, vFlame);
+			const float fEdge = cMath::Max(1.0f - fDistSqr*fDistSqr / 10000.0f, 0.0f);
+			fSum += fEdge*fEdge / (fDistSqr + 0.04f) * fLength / lSteps;
+		}
+		const float fExpected = (float)fSum * 0.5f * 0.0045f * 4;
+		const float fHaze = powf(vPixels[1][(lY*glSize+lX)*4] / 255.0f, 2.2f) - powf(vPixels[0][(lY*glSize+lX)*4] / 255.0f, 2.2f);
+		printf("     haze %.4f, expected %.4f\n", fHaze, fExpected);
+		if(fabsf(fHaze - fExpected) > fExpected * 0.2f) bExact = false;
+	}
+	Check(bExact, "brightness of the haze");
+
+	////////////////////////////
+	// Shadows in the air. The wall behind is the same with and without the box there, as only haze is compared.
+	settings.mfFogStrength = 0;
+	aRoom.SetSettings(settings);
+	aRoom.Begin();
+	aRoom.mpLighting->AddDirectLight(GetFlame(vFlame, 0, cColor(0.5f, 1)));
+	aRoom.End();
+	aRoom.Read("haze_none");
+	aRoom.Swap();
+	float vHaze[2][2] = {{0,0},{0,0}};
+	for(int i=0; i<2; ++i)
+	for(int j=0; j<2; ++j)
+	for(int x=-10; x<=10; ++x)
+	{
+		const int lIdx = ((glSize/2 + (j==0 ? 30 : -30))*glSize + glSize/2 + x)*4;
+		vHaze[i][j] += (powf(vPixels[i+1][lIdx] / 255.0f, 2.2f) - powf(aRoom.mvPixels[lIdx] / 255.0f, 2.2f)) / 21;
+	}
+	printf("     above the flame %.4f and with a box below it %.4f, below %.4f and %.4f\n", vHaze[0][0], vHaze[1][0], vHaze[0][1], vHaze[1][1]);
+	Check(vHaze[1][1] < vHaze[0][1]*0.6f && vHaze[1][0] > vHaze[0][0]*0.8f, "shadows in the haze");
+
+	int lBrightest = 0;
+	for(size_t i=0; i<vPixels[3].size(); ++i) if(i%4 != 3) lBrightest = cMath::Max(lBrightest, (int)vPixels[3][i] - (int)vPixels[4][i]);
+	printf("     most haze with a flame behind the wall %d\n", lBrightest);
+	Check(lBrightest <= 1, "no haze from a flame behind a wall");
+}
+
+//----------------------------------------------------
+
+/**
  * What rays know about a texture: the average color and what is cut out
  */
 static void TestTextures(cLowLevelGraphicsVulkan *apGfx)
@@ -789,6 +871,7 @@ int main(int argc, char *argv[])
 			TestIndirect(room, bSoftware);
 			TestQuality(room, bSoftware);
 			TestPhysicalLight(room, bSoftware);
+			TestHaze(room, bSoftware);
 
 			////////////////////////////
 			// Same picture both ways
