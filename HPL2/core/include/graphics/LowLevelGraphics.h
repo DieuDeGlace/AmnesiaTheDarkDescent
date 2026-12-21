@@ -157,6 +157,10 @@ namespace hpl {
 		virtual void SetClearStencil(int alVal)=0;
 		
 		virtual void FlushRendering()=0;
+		/**
+		 * Only used to measure the time of a frame
+		 */
+		virtual void OnGBufferStart(){}
 		virtual void WaitAndFinishRendering()=0;
 		virtual void SwapBuffers()=0;
 

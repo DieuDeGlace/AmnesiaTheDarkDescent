@@ -22,6 +22,7 @@
 #include "system/LowLevelSystem.h"
 
 #include "graphics/Renderable.h"
+#include "graphics/OcclusionQuery.h"
 #include "math/Math.h"
 
 namespace hpl {
@@ -37,6 +38,11 @@ namespace hpl {
 		mlCurrentVisibleNodeSet =0;
 
 		mlFrameCounter =0;
+	}
+
+	cVisibleRCNodeTracker::~cVisibleRCNodeTracker()
+	{
+		DestroyPendingQueries();
 	}
 
 	//-----------------------------------------------------------------------
@@ -64,8 +70,40 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	void cVisibleRCNodeTracker::AddPendingQuery(iOcclusionQuery *apQuery, iRenderableContainerNode *apNode)
+	{
+		cPendingNodeQuery pendingQuery;
+		pendingQuery.mpQuery = apQuery;
+		pendingQuery.mlFirstNode = mvPendingNodes.size();
+		mvPendingQueries.push_back(pendingQuery);
+
+		for(iRenderableContainerNode *pNode = apNode; pNode; pNode = pNode->GetParent()) mvPendingNodes.push_back(pNode);
+	}
+
+	void cVisibleRCNodeTracker::SetPendingQueryVisible(int alIdx)
+	{
+		const size_t lEnd = alIdx+1 < (int)mvPendingQueries.size() ? mvPendingQueries[alIdx+1].mlFirstNode : mvPendingNodes.size();
+		for(size_t i=mvPendingQueries[alIdx].mlFirstNode; i<lEnd; ++i) SetNodeVisible(mvPendingNodes[i]);
+	}
+
+	void cVisibleRCNodeTracker::ClearPendingQueries()
+	{
+		mvPendingQueries.clear();
+		mvPendingNodes.clear();
+	}
+
+	void cVisibleRCNodeTracker::DestroyPendingQueries()
+	{
+		for(size_t i=0; i<mvPendingQueries.size(); ++i) hplDelete(mvPendingQueries[i].mpQuery);
+		ClearPendingQueries();
+	}
+
+	//-----------------------------------------------------------------------
+
 	void cVisibleRCNodeTracker::Reset()
 	{
+		DestroyPendingQueries();
+
 		mlCurrentVisibleNodeSet =0;
 		mlFrameCounter =0;
 

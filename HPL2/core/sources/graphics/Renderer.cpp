@@ -61,6 +61,8 @@
 
 namespace hpl {
 
+	static const int klObjectsPerFlush = 100;
+
 	//////////////////////////////////////////////////////////////////////////
 	// STATIC VARAIBLES
 	//////////////////////////////////////////////////////////////////////////
@@ -430,6 +432,8 @@ namespace hpl {
 		mfTimeCount =0;
 
 		mlActiveOcclusionQueryNum =0;
+
+		mlObjectsSinceFlush =0;
 
 		//////////////
 		// Create programs
@@ -1051,6 +1055,8 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	cVisibleRCNodeTracker *gpCurrentVisibleNodeTracker = NULL;
+
 	void iRenderer::AddAndRenderNodeOcclusionQuery(tNodeOcclusionPairList *apList, iRenderableContainerNode *apNode, bool abObjectsRendered)
 	{
 		//DEBUG
@@ -1075,6 +1081,13 @@ namespace hpl {
 		// Render node AABB
 		RenderNodeBoundingBox(apNode, noPair.mpQuery);		
 		
+		/////////////////////
+		// The objects are rendered no matter what the result is, it only matters in the next frame. So no need to wait for it.
+		if(abObjectsRendered)
+		{
+			gpCurrentVisibleNodeTracker->AddPendingQuery(noPair.mpQuery, apNode);
+			return;
+		}
 		
 		/////////////////////
 		// Add to list
@@ -1150,6 +1163,7 @@ namespace hpl {
 		SetDepthWrite(true);
 
 		RenderZObject(apObject, NULL);
+		FlushIfManyObjects();
 
 		return true;
 	}
@@ -1192,12 +1206,41 @@ namespace hpl {
 	
 	//-----------------------------------------------------------------------
 	
-	cVisibleRCNodeTracker *gpCurrentVisibleNodeTracker = NULL;
     void iRenderer::PushUpVisibility(iRenderableContainerNode *apNode)
 	{
 		gpCurrentVisibleNodeTracker->SetNodeVisible(apNode);
 		
 		if(apNode->GetParent()) PushUpVisibility(apNode->GetParent());
+	}
+
+	//-----------------------------------------------------------------------
+
+	void iRenderer::RetrievePendingNodeQueries(cVisibleRCNodeTracker *apVisibleNodeTracker)
+	{
+		for(int i=0; i<apVisibleNodeTracker->GetPendingQueryNum(); ++i)
+		{
+			iOcclusionQuery *pQuery = apVisibleNodeTracker->GetPendingQuery(i);
+
+			//If it is still not done, count it as visible
+			if(pQuery->FetchResults()==false || (int)pQuery->GetSampleCount() > mpCurrentSettings->mlSampleVisiblilityLimit)
+			{
+				apVisibleNodeTracker->SetPendingQueryVisible(i);
+			}
+			ReleaseOcclusionQuery(pQuery);
+		}
+		apVisibleNodeTracker->ClearPendingQueries();
+	}
+
+	//-----------------------------------------------------------------------
+
+	void iRenderer::FlushIfManyObjects()
+	{
+		//Lets the GPU start before everything is recorded, else it has nothing to do in the meantime
+		++mlObjectsSinceFlush;
+		if(mlObjectsSinceFlush < klObjectsPerFlush) return;
+
+		mlObjectsSinceFlush = 0;
+		mpLowLevelGraphics->FlushRendering();
 	}
 
 	//-----------------------------------------------------------------------
@@ -1252,6 +1295,9 @@ namespace hpl {
 		// Set up output variables
 		mpCurrentSettings->mlNumberOfOcclusionQueries =0;
 		
+		// Add the results that the last frame did not wait for
+		RetrievePendingNodeQueries(apVisibleNodeTracker);
+
 		// Switch sets, so that the last frames set is not current.
 		apVisibleNodeTracker->SwitchAndClearVisibleNodeSet();
 

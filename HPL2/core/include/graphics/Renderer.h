@@ -348,6 +348,8 @@ namespace hpl {
 		bool RenderObjectZAndAddToRenderList(iRenderable *apObject);
 
 		void PushUpVisibility(iRenderableContainerNode *apNode);
+		void RetrievePendingNodeQueries(cVisibleRCNodeTracker *apVisibleNodeTracker);
+		void FlushIfManyObjects();
 		void RenderNodeBoundingBox(iRenderableContainerNode *apNode, iOcclusionQuery *apQuery);
 		int RenderAndAddNodeObjects(iRenderableContainerNode *apNode, tRenderCHCObjectCallbackFunc apRenderCallback, tRenderableFlag alNeededFlags);
 		
@@ -477,6 +479,8 @@ namespace hpl {
 		cRendererCallbackFunctions *mpCallbackFunctions;
 
 		int mlActiveOcclusionQueryNum;
+
+		int mlObjectsSinceFlush;
 		std::vector<iOcclusionQuery*> mvOcclusionQueryPool;
 		std::vector<cOcclusionQueryObject*> mvSortedOcclusionObjects;
 

@@ -392,6 +392,29 @@ static void TestOcclusionQueries()
 	ReadScreen();
 	CheckPixel(12, 12, gGreen, "draws around a flush");
 
+	//The engine reads some of the results in the next frame. Many parts, like a frame with a lot of objects
+	ResetScreen();
+	gpGfx->SetDepthTestActive(true);
+	gpGfx->DrawQuad(cVector3f(0,0,0.5f), cVector2f(gfSize, gfSize), gRed);
+	pVisible->Begin();
+	gpGfx->DrawQuad(cVector3f(8,8,0.9f), cVector2f(10,10), gGreen);
+	pVisible->End();
+	pHidden->Begin();
+	gpGfx->DrawQuad(cVector3f(8,8,0.0f), cVector2f(10,10), gBlue);
+	pHidden->End();
+	for(int i=0; i<100; ++i)
+	{
+		gpGfx->DrawQuad(cVector3f(30,30,0.9f), cVector2f(10,10), gWhite);
+		gpGfx->FlushRendering();
+	}
+	gpGfx->SwapBuffers();
+
+	ResetScreen();
+	gpGfx->DrawQuad(cVector3f(0,0,0.5f), cVector2f(gfSize, gfSize), gRed);
+	Check(WaitForQuery(pVisible) && WaitForQuery(pHidden), "occlusion query results in the next frame");
+	Check(pVisible->GetSampleCount()==100, "occlusion query in the next frame, visible");
+	Check(pHidden->GetSampleCount()==0, "occlusion query in the next frame, hidden");
+
 	hplDelete(pVisible);
 	hplDelete(pHidden);
 }

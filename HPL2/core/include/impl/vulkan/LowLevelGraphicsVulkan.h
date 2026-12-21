@@ -186,6 +186,7 @@ namespace hpl {
 	enum eVulkanFrameTimer
 	{
 		eVulkanFrameTimer_Start,
+		eVulkanFrameTimer_GBufferStart,
 		eVulkanFrameTimer_LightingStart,
 		eVulkanFrameTimer_LightingEnd,
 		eVulkanFrameTimer_AntiAliasingStart,
@@ -196,8 +197,7 @@ namespace hpl {
 
 	enum eVulkanFrameWait
 	{
-		eVulkanFrameWait_Logic,			//From the last draw to the swap, the engine updates the game there
-		eVulkanFrameWait_NextFrame,		//From the swap to the next draw
+		eVulkanFrameWait_NextFrame,		//From the swap to the next draw, the engine updates the game there
 		eVulkanFrameWait_Query,			//Occlusion queries that are not done yet
 		eVulkanFrameWait_Fence,			//The GPU is still busy with an older frame
 		eVulkanFrameWait_Present,		//The swap chain, includes vsync
@@ -280,6 +280,7 @@ namespace hpl {
 		void WaitAndFinishRendering();
 		void FlushRendering();
 		void SwapBuffers();
+		void OnGBufferStart(){ WriteFrameTimer(eVulkanFrameTimer_GBufferStart);}
 
 		void SetCurrentFrameBuffer(iFrameBuffer* apFrameBuffer, const cVector2l &avPos = 0, const cVector2l& avSize = -1);
 		iFrameBuffer* GetCurrentFrameBuffer() { return mpFrameBuffer; }
@@ -466,6 +467,7 @@ namespace hpl {
 
 		bool ReadQueryResult(int alSlot, unsigned int alFrameCount, unsigned int *apSampleCount);
 		void ReadFrameTimers();
+		void WriteFramePartTimer(bool abEnd);
 		void AddFrameTimes();
 		double GetTimeInMs();
 		bool CreateRingBlock(VkDeviceSize alSize, VkBuffer *apBuffer, void **apAlloc, unsigned char **apData);
@@ -562,13 +564,15 @@ namespace hpl {
 		// Frame times
 		VkQueryPool mvFrameTimerPool[kVulkanMaxFramesInFlight];
 		int mvFrameTimersWritten[kVulkanMaxFramesInFlight];	//One bit for each timer
+		int mvFrameParts[kVulkanMaxFramesInFlight];			//Finished parts of the frame that have been timed, below 0 if they can not be
 		double mvFrameCpuTimes[eVulkanFrameWait_LastEnum];		//The current frame
 		double mvTotalCpuTimes[eVulkanFrameWait_LastEnum];
 		double mvTotalGpuTimes[eVulkanFrameTimer_LastEnum];
 		double mfTotalFrameTime;
 		double mfFrameEndTime;
-		double mfLastFlushTime;
-		double mfQueryWaitStart;
+		double mfTotalGpuIdleTime;
+		double mfLastQueryPollTime;
+		int mlLastPolledQuery;
 		int mlTimedFrames;
 		int mlSlowFrames;
 		int mlGpuTimedFrames;

@@ -33,6 +33,16 @@ namespace hpl {
 	class cRendererCallbackFunctions;
 	class iRenderable;
 	class cFrustum;
+	class iOcclusionQuery;
+
+	//-------------------------------------------
+
+	class cPendingNodeQuery
+	{
+	public:
+		iOcclusionQuery *mpQuery;
+		size_t mlFirstNode;		//The tested node and all of its parents, up to the first node of the next query
+	};
 
 	//-------------------------------------------
 	
@@ -40,14 +50,33 @@ namespace hpl {
 	{
 	public:
 		cVisibleRCNodeTracker();
+		~cVisibleRCNodeTracker();
 
 		void SwitchAndClearVisibleNodeSet();
 		void SetNodeVisible(iRenderableContainerNode *apNode);
 		bool WasNodeVisible(iRenderableContainerNode *apNode);
 
+		/**
+		 * For nodes that are drawn no matter what the result is, it is only needed in the next frame. The nodes might be gone
+		 * by then, so they are only used as keys.
+		 */
+		void AddPendingQuery(iOcclusionQuery *apQuery, iRenderableContainerNode *apNode);
+		int GetPendingQueryNum(){ return (int)mvPendingQueries.size();}
+		iOcclusionQuery* GetPendingQuery(int alIdx){ return mvPendingQueries[alIdx].mpQuery;}
+		void SetPendingQueryVisible(int alIdx);
+		/**
+		 * The queries are not destroyed
+		 */
+		void ClearPendingQueries();
+
 		void Reset();
 
 	private:
+		void DestroyPendingQueries();
+
+		std::vector<cPendingNodeQuery> mvPendingQueries;
+		std::vector<iRenderableContainerNode*> mvPendingNodes;
+
 		tRenderableContainerNodeSet m_setVisibleNodes[2];
 		int mlCurrentVisibleNodeSet;
 		int mlFrameCounter;

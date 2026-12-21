@@ -423,8 +423,11 @@ namespace hpl {
 		mpFrameTimer->Start();
 		
 		bool bIsUpdated = true;
-		bool bBufferSwap = false;
 		bool bSwappedOnce = false;
+
+		int lUpdateNum = 0;
+		int lFrameNum = 0;
+		int lUnevenFrameNum = 0;
 		
 		//cMemoryManager::SetLogCreation(true);
 
@@ -450,6 +453,8 @@ namespace hpl {
 				//Update logic.
 				while(mpLogicTimer->WantUpdate() && !GetGameIsDone())
 				{
+					++lUpdateNum;
+
 					/////////////////////////////////////////////
 					// Run Update callback in updater
 					mpUpdater->RunMessage(eUpdateableMessage_PreUpdate, GetStepSize());
@@ -500,25 +505,6 @@ namespace hpl {
 
 			//if(GetGameIsDone()) Log("2\n");
 
-			////////////////////////////////////////////////
-			//Swap buffers and call callback, do this after update, so hardware can work during update
-			if(bBufferSwap)
-			{
-				bBufferSwap = false;
-				START_TIMING(WaitAndFinishRendering)
-				//mpGraphics->GetLowLevel()->WaitAndFinishRendering();
-				STOP_TIMING(WaitAndFinishRendering)
-
-				START_TIMING(SwapBuffers)
-				mpGraphics->GetLowLevel()->SwapBuffers();
-				STOP_TIMING(SwapBuffers)
-				
-				//Log("Swap done: %d\n", cPlatform::GetApplicationTime());
-				mpUpdater->RunMessage(eUpdateableMessage_OnPostBufferSwap);
-				bSwappedOnce =true;
-				if(mbRenderOnce) continue;
-			}
-
 			//if(GetGameIsDone()) Log("3\n");
 
 			////////////////////////////////////
@@ -552,7 +538,21 @@ namespace hpl {
 	           	
 				fNumOfTimes++;
 				bIsUpdated = false;
-				bBufferSwap = true;
+
+				//Frames with another number of updates than one look uneven
+				++lFrameNum;
+				if(lUpdateNum != 1) ++lUnevenFrameNum;
+				lUpdateNum = 0;
+
+				////////////////////////////////////////////////
+				//Swap buffers and call callback. Not after the next update, that would show the frame later.
+				START_TIMING(SwapBuffers)
+				mpGraphics->GetLowLevel()->SwapBuffers();
+				STOP_TIMING(SwapBuffers)
+
+				//Log("Swap done: %d\n", cPlatform::GetApplicationTime());
+				mpUpdater->RunMessage(eUpdateableMessage_OnPostBufferSwap);
+				bSwappedOnce = true;
 			}
 
 			//if(GetGameIsDone()) Log("4\n");
@@ -566,6 +566,7 @@ namespace hpl {
 		fMediumTime = fNumOfTimes/(((double)lTime)/1000);
 		
 		Log(" Medium framerate: %f\n", fMediumTime);
+		if(lFrameNum > 0) Log(" Frames without exactly one update: %.1f%%\n", 100.0f * (float)lUnevenFrameNum / (float)lFrameNum);
 		Log("--------------------------------------------------------\n\n");
 
 		Log("User Exit\n");

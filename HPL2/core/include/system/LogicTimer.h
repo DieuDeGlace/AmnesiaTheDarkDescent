@@ -80,6 +80,7 @@ namespace hpl {
 		
 	private:
 		void Update();
+		double GetTimeInMs();
 
 		double mlLocalTime;
 		double mlLocalTimeAdd;

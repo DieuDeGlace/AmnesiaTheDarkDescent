@@ -44,6 +44,9 @@
 
 namespace hpl {
 
+	//Parts of a frame that are sent to the GPU at once, more than this are not timed
+	static const int klMaxFrameParts = 48;
+
 	//////////////////////////////////////////////////////////////////////////
 	// HELPER CLASSES
 	//////////////////////////////////////////////////////////////////////////
@@ -253,6 +256,7 @@ namespace hpl {
 			mvQueryPoolFrame[i] = 0xFFFFFFFF;
 			mvFrameTimerPool[i] = VK_NULL_HANDLE;
 			mvFrameTimersWritten[i] = 0;
+			mvFrameParts[i] = -1;
 		}
 		mlRingSize = 32*1024*1024;
 		mlRingGeneration = 0;
@@ -278,8 +282,9 @@ namespace hpl {
 		for(int i=0; i<eVulkanFrameTimer_LastEnum; ++i) mvTotalGpuTimes[i] = 0;
 		mfTotalFrameTime = 0;
 		mfFrameEndTime = 0;
-		mfLastFlushTime = 0;
-		mfQueryWaitStart = 0;
+		mfTotalGpuIdleTime = 0;
+		mfLastQueryPollTime = 0;
+		mlLastPolledQuery = -1;
 		mlTimedFrames = 0;
 		mlSlowFrames = 0;
 		mlGpuTimedFrames = 0;
@@ -544,7 +549,7 @@ namespace hpl {
 			vkCreateQueryPool(device, &queryInfo, NULL, &mvQueryPool[i]);
 
 			queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
-			queryInfo.queryCount = eVulkanFrameTimer_LastEnum;
+			queryInfo.queryCount = eVulkanFrameTimer_LastEnum + klMaxFrameParts*2;
 			if(props.limits.timestampComputeAndGraphics) vkCreateQueryPool(device, &queryInfo, NULL, &mvFrameTimerPool[i]);
 		}
 
@@ -1016,6 +1021,7 @@ namespace hpl {
 		mlQueryUsed = 0;
 
 		ReadFrameTimers();
+		WriteFramePartTimer(false);
 		WriteFrameTimer(eVulkanFrameTimer_Start);
 	}
 
@@ -1034,6 +1040,7 @@ namespace hpl {
 	VkCommandBuffer cLowLevelGraphicsVulkan::GetCommandBuffer()
 	{
 		BeginFrameIfNeeded();
+		mbWorkRecorded = true;
 		return mCurrentCmd;
 	}
 
@@ -1160,6 +1167,7 @@ namespace hpl {
 		if(mDevice.IsFrameStarted()==false) return;
 
 		EndRendering();
+		mvFrameParts[mDevice.GetCurrentFrameIndex()] = -1;
 		mCurrentCmd = mDevice.FlushFrame();
 
 		//Extra ring blocks are destroyed by the flush, so always start over with the frame's own ring
@@ -1546,27 +1554,29 @@ namespace hpl {
 
 	void cLowLevelGraphicsVulkan::FlushRendering()
 	{
-		mfLastFlushTime = GetTimeInMs();
-
 		//Lets the GPU start on what is recorded so far. Ignored if there is nothing new, the engine calls this often
 		if(mDevice.IsFrameStarted()==false || mbWorkRecorded==false) return;
 
 		EndRendering();
+		WriteFramePartTimer(true);
 		mCurrentCmd = mDevice.SubmitFramePart();
 		OnNewCommandBuffer();
+		WriteFramePartTimer(false);
 	}
 
 	//-----------------------------------------------------------------------
 
 	void cLowLevelGraphicsVulkan::SwapBuffers()
 	{
-		if(mfLastFlushTime > 0) mvFrameCpuTimes[eVulkanFrameWait_Logic] += GetTimeInMs() - mfLastFlushTime;
-
-		VkCommandBuffer cmd = GetCommandBuffer();
+		GetCommandBuffer();
 		EndRendering();
 		WriteFrameTimer(eVulkanFrameTimer_AntiAliasingStart);	//Only written if it was not used in this frame
 		WriteFrameTimer(eVulkanFrameTimer_AntiAliasingEnd);
 		WriteFrameTimer(eVulkanFrameTimer_End);
+
+		//Everything in a submit waits for the image of the screen, so only the copy to it can be in that one
+		FlushRendering();
+		VkCommandBuffer cmd = mCurrentCmd;
 
 		if(mSurface)
 		{
@@ -2985,15 +2995,17 @@ namespace hpl {
 	{
 		const bool bReady = ReadQueryResult(alSlot, alFrameCount, apSampleCount);
 
-		//The engine asks again and again until it is ready
-		if(bReady==false)
+		//The engine asks again and again until it is ready. With more time in between it did something else.
+		const double fMaxPollTime = 0.02;
+		if(bReady==false || mlLastPolledQuery == alSlot)
 		{
-			if(mfQueryWaitStart == 0) mfQueryWaitStart = GetTimeInMs();
-		}
-		else if(mfQueryWaitStart > 0)
-		{
-			mvFrameCpuTimes[eVulkanFrameWait_Query] += GetTimeInMs() - mfQueryWaitStart;
-			mfQueryWaitStart = 0;
+			const double fTime = GetTimeInMs();
+			if(mlLastPolledQuery == alSlot && fTime - mfLastQueryPollTime < fMaxPollTime)
+			{
+				mvFrameCpuTimes[eVulkanFrameWait_Query] += fTime - mfLastQueryPollTime;
+			}
+			mfLastQueryPollTime = fTime;
+			mlLastPolledQuery = bReady ? -1 : alSlot;
 		}
 		return bReady;
 	}
@@ -3042,6 +3054,17 @@ namespace hpl {
 		vkCmdWriteTimestamp2(mCurrentCmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, mvFrameTimerPool[lIdx], aTimer);
 	}
 
+	void cLowLevelGraphicsVulkan::WriteFramePartTimer(bool abEnd)
+	{
+		const int lIdx = mDevice.GetCurrentFrameIndex();
+		int& lParts = mvFrameParts[lIdx];
+		if(mvFrameTimerPool[lIdx]==VK_NULL_HANDLE || lParts < 0 || lParts >= klMaxFrameParts) return;
+
+		vkCmdWriteTimestamp2(	mCurrentCmd, abEnd ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+								mvFrameTimerPool[lIdx], eVulkanFrameTimer_LastEnum + lParts*2 + (abEnd ? 1 : 0));
+		if(abEnd) ++lParts;
+	}
+
 	void cLowLevelGraphicsVulkan::ReadFrameTimers()
 	{
 		const int lIdx = mDevice.GetCurrentFrameIndex();
@@ -3058,11 +3081,25 @@ namespace hpl {
 				const double fToMs = mDevice.GetProperties().limits.timestampPeriod / 1000000.0;
 				for(int i=1; i<eVulkanFrameTimer_LastEnum; ++i) mvTotalGpuTimes[i] += (double)(vTimes[i] - vTimes[i-1]) * fToMs;
 				++mlGpuTimedFrames;
+
+				////////////////////////////
+				// Time between the parts of the frame, the GPU has nothing to do then
+				unsigned long long vPartTimes[klMaxFrameParts*2];
+				const int lParts = mvFrameParts[lIdx];
+				if(lParts > 1 && vkGetQueryPoolResults(	mDevice.GetDevice(), mvFrameTimerPool[lIdx], eVulkanFrameTimer_LastEnum, lParts*2,
+														lParts*2*sizeof(vPartTimes[0]), vPartTimes, sizeof(vPartTimes[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+				{
+					for(int i=1; i<lParts; ++i)
+					{
+						if(vPartTimes[i*2] > vPartTimes[i*2-1]) mfTotalGpuIdleTime += (double)(vPartTimes[i*2] - vPartTimes[i*2-1]) * fToMs;
+					}
+				}
 			}
 		}
 
-		vkResetQueryPool(mDevice.GetDevice(), mvFrameTimerPool[lIdx], 0, eVulkanFrameTimer_LastEnum);
+		vkResetQueryPool(mDevice.GetDevice(), mvFrameTimerPool[lIdx], 0, eVulkanFrameTimer_LastEnum + klMaxFrameParts*2);
 		mvFrameTimersWritten[lIdx] = 0;
+		mvFrameParts[lIdx] = 0;
 	}
 
 	//-----------------------------------------------------------------------
@@ -3084,8 +3121,6 @@ namespace hpl {
 
 		for(int i=0; i<eVulkanFrameWait_LastEnum; ++i) mvFrameCpuTimes[i] = 0;
 		mfFrameEndTime = fTime;
-		mfLastFlushTime = 0;
-		mfQueryWaitStart = 0;
 	}
 
 	void cLowLevelGraphicsVulkan::LogFrameTimes()
@@ -3098,21 +3133,23 @@ namespace hpl {
 
 			Log(" Frame time, average of %d frames: %.2f ms (%.1f fps), %.1f%% took more than 17.5 ms\n", mlTimedFrames, mfTotalFrameTime * fMul,
 				1000.0 / (mfTotalFrameTime * fMul), 100.0 * (double)mlSlowFrames * fMul);
-			Log("  CPU: drawing %.2f ms, game logic %.2f ms, before next frame %.2f ms, waiting for occlusion queries %.2f ms, for the GPU %.2f ms, for the screen %.2f ms\n",
-				fRest * fMul, mvTotalCpuTimes[eVulkanFrameWait_Logic] * fMul, mvTotalCpuTimes[eVulkanFrameWait_NextFrame] * fMul,
+			Log("  CPU: drawing %.2f ms, game logic and waiting for the next update %.2f ms, waiting for occlusion queries %.2f ms, for the GPU %.2f ms, for the screen %.2f ms\n",
+				fRest * fMul, mvTotalCpuTimes[eVulkanFrameWait_NextFrame] * fMul,
 				mvTotalCpuTimes[eVulkanFrameWait_Query] * fMul, mvTotalCpuTimes[eVulkanFrameWait_Fence] * fMul, mvTotalCpuTimes[eVulkanFrameWait_Present] * fMul);
 		}
 		if(mlGpuTimedFrames > 0)
 		{
 			const double fMul = 1.0 / (double)mlGpuTimedFrames;
-			Log("  GPU: before lighting %.2f ms, lighting %.2f ms, after lighting %.2f ms, anti aliasing %.2f ms\n", mvTotalGpuTimes[eVulkanFrameTimer_LightingStart] * fMul,
+			Log("  GPU: visibility and depth %.2f ms, materials %.2f ms, lighting %.2f ms, after lighting %.2f ms, anti aliasing %.2f ms, waiting for the CPU %.2f ms of that\n",
+				mvTotalGpuTimes[eVulkanFrameTimer_GBufferStart] * fMul, mvTotalGpuTimes[eVulkanFrameTimer_LightingStart] * fMul,
 				mvTotalGpuTimes[eVulkanFrameTimer_LightingEnd] * fMul, (mvTotalGpuTimes[eVulkanFrameTimer_AntiAliasingStart] + mvTotalGpuTimes[eVulkanFrameTimer_End]) * fMul,
-				mvTotalGpuTimes[eVulkanFrameTimer_AntiAliasingEnd] * fMul);
+				mvTotalGpuTimes[eVulkanFrameTimer_AntiAliasingEnd] * fMul, mfTotalGpuIdleTime * fMul);
 		}
 
 		for(int i=0; i<eVulkanFrameWait_LastEnum; ++i) mvTotalCpuTimes[i] = 0;
 		for(int i=0; i<eVulkanFrameTimer_LastEnum; ++i) mvTotalGpuTimes[i] = 0;
 		mfTotalFrameTime = 0;
+		mfTotalGpuIdleTime = 0;
 		mlTimedFrames = 0;
 		mlSlowFrames = 0;
 		mlGpuTimedFrames = 0;

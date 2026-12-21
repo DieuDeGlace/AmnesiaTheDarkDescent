@@ -938,9 +938,14 @@ namespace hpl {
 			return;
 		}*/
 
+		//Let the GPU start on the parts that are done, so it does not have to wait for the CPU
+		mpLowLevelGraphics->FlushRendering();
+
 		RenderLights();
 
 		RenderLighting();
+
+		mpLowLevelGraphics->FlushRendering();
 		
 		//Debug:
 		//RenderSSAO();
@@ -1082,6 +1087,8 @@ namespace hpl {
 	{
 		START_RENDER_PASS(GBuffer);
 
+		mpLowLevelGraphics->OnGBufferStart();
+
 		SetDepthTestFunc(eDepthTestFunc_Equal);
 		SetDepthTest(true);
 		SetDepthWrite(false);
@@ -1107,6 +1114,8 @@ namespace hpl {
 			SetVertexBuffer(pObject->GetVertexBuffer());
 
 			DrawCurrentMaterial(eMaterialRenderMode_Diffuse, pObject);
+
+			FlushIfManyObjects();
 		}
 		
 		SetDepthTestFunc(eDepthTestFunc_LessOrEqual);

@@ -20,7 +20,8 @@
 #include "system/LogicTimer.h"
 
 #include "system/LowLevelSystem.h"
-#include "system/Platform.h"
+
+#include <chrono>
 
 namespace hpl {
 
@@ -57,7 +58,7 @@ namespace hpl {
 	//-----------------------------------------------------------------------
 	void cLogicTimer::Reset()
 	{
-		mlLocalTime = (double)cPlatform::GetApplicationTime();
+		mlLocalTime = GetTimeInMs();
 	}
 
 	//-----------------------------------------------------------------------
@@ -67,7 +68,7 @@ namespace hpl {
 		++mlUpdateCount;
 		if(mlUpdateCount > mlMaxUpdates) return false;
 
-		if(mlLocalTime< (double)cPlatform::GetApplicationTime())
+		if(mlLocalTime < GetTimeInMs())
 		{
 			Update();
 			return true;
@@ -126,6 +127,15 @@ namespace hpl {
 	void cLogicTimer::Update()
 	{
 		mlLocalTime += mlLocalTimeAdd/mfSpeedMul;
+	}
+
+	//-----------------------------------------------------------------------
+
+	double cLogicTimer::GetTimeInMs()
+	{
+		//With whole milliseconds the updates would be 16 or 17 ms apart, and the camera would turn unevenly
+		typedef std::chrono::duration<double, std::milli> tMilliseconds;
+		return tMilliseconds(std::chrono::steady_clock::now().time_since_epoch()).count();
 	}
 
 	//-----------------------------------------------------------------------
