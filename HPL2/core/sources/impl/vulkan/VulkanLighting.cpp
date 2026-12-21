@@ -61,6 +61,7 @@ namespace hpl {
 	static const float kfBounceStrength = 1.25f;	//Physical light only. Makes up for light that bounces more than once.
 	static const size_t klMaxLights = 1024;
 	static const int klFogScale = 4;			//Same as in the fog passes
+	static const int klGatherScale = 4;			//Same as in GatherToScreen
 
 	//-----------------------------------------------------------------------
 
@@ -92,6 +93,12 @@ namespace hpl {
 		eLightingBinding_ShadowEdges,
 		eLightingBinding_Fog,
 		eLightingBinding_FilteredFog,
+		eLightingBinding_Gather,
+		eLightingBinding_OldGatherLight,
+		eLightingBinding_NewGatherLight,
+		eLightingBinding_OldGatherDistance,
+		eLightingBinding_NewGatherDistance,
+		eLightingBinding_FilteredGather,
 	};
 
 	static VkDescriptorType GetBindingType(int alBinding)
@@ -121,6 +128,9 @@ namespace hpl {
 		int mvProbeDims[4];
 		float mvProbeParams[4];
 		int mvCounts[4];
+		int mvGather[4];
+		float mvOldView[16];
+		float mvOldFarPlane[4];
 	};
 
 	//-----------------------------------------------------------------------
@@ -161,6 +171,13 @@ namespace hpl {
 		mlShadowHeight = 0;
 		mlFogWidth = 0;
 		mlFogHeight = 0;
+		mlGatherWidth = 0;
+		mlGatherHeight = 0;
+		mlGatherImage = 0;
+		mbGatherUsed = false;
+		mlGatherFrame = 0;
+		memset(mvOldView, 0, sizeof(mvOldView));
+		memset(mvOldFarPlane, 0, sizeof(mvOldFarPlane));
 		mlTimedFrames = 0;
 		for(int i=0; i<3; ++i) mvProbeBase[i] = 0;
 		for(int i=0; i<eLightingPass_LastEnum; ++i) mvPassTimes[i] = 0;
@@ -250,6 +267,7 @@ namespace hpl {
 		mShadowEdgeImage.Destroy(mpDevice);
 		mFogImage.Destroy(mpDevice);
 		mFilteredFogImage.Destroy(mpDevice);
+		DestroyGatherImages();
 		mlShadowWidth = 0;
 		mlShadowHeight = 0;
 		mlFogWidth = 0;
@@ -288,6 +306,7 @@ namespace hpl {
 			for(int i=0; i<4; ++i) mvProbeImages[i].Destroy(mpDevice);
 			mbResetProbes = true;
 		}
+		if(mSettings.mbDetailedIndirectLight==false) mbGatherUsed = false;
 		//The static geometry is lost, so this must be done before it is set
 		if(bNewTracing) Init(mpGfx, mpDevice);
 	}
@@ -319,6 +338,7 @@ namespace hpl {
 
 		mScene.SetStaticGeometry(apTriangles, alTriangleNum);
 		mbResetProbes = true;
+		mbGatherUsed = false;
 		Log(" Lighting geometry: %d static triangles\n", alTriangleNum);
 	}
 
@@ -373,7 +393,8 @@ namespace hpl {
 		const int lShadowScale = GetShadowScale(mSettings.mShadowResolution);
 		if(	CreateProbeImages(cmd)==false ||
 			CreateShadowImages(cmd, (aFrame.mlScreenWidth + lShadowScale-1) / lShadowScale, (aFrame.mlScreenHeight + lShadowScale-1) / lShadowScale)==false ||
-			CreateFogImages(cmd, (aFrame.mlScreenWidth + klFogScale-1) / klFogScale, (aFrame.mlScreenHeight + klFogScale-1) / klFogScale)==false)
+			CreateFogImages(cmd, (aFrame.mlScreenWidth + klFogScale-1) / klFogScale, (aFrame.mlScreenHeight + klFogScale-1) / klFogScale)==false ||
+			CreateGatherImages(cmd, (aFrame.mlScreenWidth + klGatherScale-1) / klGatherScale, (aFrame.mlScreenHeight + klGatherScale-1) / klGatherScale)==false)
 			return;
 
 		cVulkanComputeResources resources;
@@ -428,9 +449,28 @@ namespace hpl {
 		WriteTimer(cmd, 4);
 
 		////////////////////////////
+		// Indirect light on the screen, needs the probes
+		if(mSettings.mbDetailedIndirectLight)
+		{
+			const unsigned int lGroupsX = GetGroupNum(mlGatherWidth);
+			const unsigned int lGroupsY = GetGroupNum(mlGatherHeight);
+			mGatherPass.Dispatch(cmd, resources, lGroupsX, lGroupsY);
+			cVulkanDevice::AddComputeBarrier(cmd);
+			mGatherTemporalPass.Dispatch(cmd, resources, lGroupsX, lGroupsY);
+			cVulkanDevice::AddComputeBarrier(cmd);
+			mGatherFilterPass.Dispatch(cmd, resources, lGroupsX, lGroupsY);
+			cVulkanDevice::AddComputeBarrier(cmd);
+
+			mbGatherUsed = true;
+			mlGatherFrame = mpDevice->GetFrameCount();
+			mlGatherImage = 1 - mlGatherImage;
+		}
+		WriteTimer(cmd, 5);
+
+		////////////////////////////
 		// Add the light to the screen
 		mComposePass.Dispatch(cmd, resources, GetGroupNum(aFrame.mlScreenWidth), GetGroupNum(aFrame.mlScreenHeight));
-		WriteTimer(cmd, 5);
+		WriteTimer(cmd, 6);
 		mpGfx->WriteFrameTimer(eVulkanFrameTimer_LightingEnd);
 
 		mpGfx->FullBarrier();
@@ -453,7 +493,7 @@ namespace hpl {
 
 	bool cVulkanLighting::CreatePasses()
 	{
-		const char *pProbeParts[] = { gpLightingCommon, gpLightingTrace, gpLightingProbePass };
+		const char *pProbeParts[] = { gpLightingCommon, gpLightingTrace, gpLightingDirectLight, gpLightingProbePass };
 		const int vProbeBindings[] = {
 			eLightingBinding_Frame, eLightingBinding_Lights, eLightingBinding_Instances, eLightingBinding_TopLevel, eLightingBinding_ProbeUpdates,
 			eLightingBinding_ProbeImages, eLightingBinding_ProbeImages+1, eLightingBinding_ProbeImages+2, eLightingBinding_ProbeImages+3
@@ -488,21 +528,43 @@ namespace hpl {
 			eLightingBinding_Frame, eLightingBinding_Lights, eLightingBinding_Fog, eLightingBinding_FilteredFog
 		};
 
-		const char *pComposeParts[] = { gpLightingCommon, gpLightingGBuffer, gpLightingComposePass };
+		const char *pGatherParts[] = { gpLightingCommon, gpLightingTrace, gpLightingDirectLight, gpLightingGBuffer, gpLightingProbeLight, gpLightingGatherPass };
+		const int vGatherBindings[] = {
+			eLightingBinding_Frame, eLightingBinding_Lights, eLightingBinding_Instances, eLightingBinding_TopLevel,
+			eLightingBinding_ProbeTextures, eLightingBinding_ProbeTextures+1, eLightingBinding_ProbeTextures+2, eLightingBinding_ProbeTextures+3,
+			eLightingBinding_Normal, eLightingBinding_Depth, eLightingBinding_Gather
+		};
+
+		const char *pGatherTemporalParts[] = { gpLightingCommon, gpLightingGBuffer, gpLightingGatherTemporalPass };
+		const int vGatherTemporalBindings[] = {
+			eLightingBinding_Frame, eLightingBinding_Normal, eLightingBinding_Depth, eLightingBinding_Gather, eLightingBinding_OldGatherLight,
+			eLightingBinding_NewGatherLight, eLightingBinding_OldGatherDistance, eLightingBinding_NewGatherDistance
+		};
+
+		const char *pGatherFilterParts[] = { gpLightingCommon, gpLightingGBuffer, gpLightingGatherFilterPass };
+		const int vGatherFilterBindings[] = {
+			eLightingBinding_Frame, eLightingBinding_Normal, eLightingBinding_Depth, eLightingBinding_NewGatherLight, eLightingBinding_FilteredGather
+		};
+
+		const char *pComposeParts[] = { gpLightingCommon, gpLightingGBuffer, gpLightingProbeLight, gpLightingComposePass };
 		const int vComposeBindings[] = {
 			eLightingBinding_Frame, eLightingBinding_Lights,
 			eLightingBinding_ProbeTextures, eLightingBinding_ProbeTextures+1, eLightingBinding_ProbeTextures+2, eLightingBinding_ProbeTextures+3,
 			eLightingBinding_Diffuse, eLightingBinding_Normal, eLightingBinding_Depth, eLightingBinding_Specular, eLightingBinding_Accum,
-			eLightingBinding_Falloff, eLightingBinding_SmoothShadows, eLightingBinding_FilteredFog
+			eLightingBinding_Falloff, eLightingBinding_SmoothShadows, eLightingBinding_FilteredFog,
+			eLightingBinding_FilteredGather
 		};
 
-		return	CreatePass(mProbePass, "LightingProbes", pProbeParts, 3, vProbeBindings, 9) &&
+		return	CreatePass(mProbePass, "LightingProbes", pProbeParts, 4, vProbeBindings, 9) &&
 				CreatePass(mShadowPass, "LightingShadows", pShadowParts, 4, vShadowBindings, 7) &&
 				CreatePass(mShadowFilterPass, "LightingShadowFilter", pFilterParts, 3, vFilterBindings, 6) &&
 				CreatePass(mShadowSmoothPass, "LightingShadowSmooth", pSmoothParts, 3, vSmoothBindings, 6) &&
 				CreatePass(mFogPass, "LightingFog", pFogParts, 4, vFogBindings, 7) &&
 				CreatePass(mFogFilterPass, "LightingFogFilter", pFogFilterParts, 2, vFogFilterBindings, 4) &&
-				CreatePass(mComposePass, "LightingCompose", pComposeParts, 3, vComposeBindings, 14);
+				CreatePass(mGatherPass, "LightingGather", pGatherParts, 6, vGatherBindings, 11) &&
+				CreatePass(mGatherTemporalPass, "LightingGatherTemporal", pGatherTemporalParts, 3, vGatherTemporalBindings, 8) &&
+				CreatePass(mGatherFilterPass, "LightingGatherFilter", pGatherFilterParts, 3, vGatherFilterBindings, 5) &&
+				CreatePass(mComposePass, "LightingCompose", pComposeParts, 4, vComposeBindings, 15);
 	}
 
 	bool cVulkanLighting::CreatePass(	cVulkanCompute& aPass, const char *asName, const char **apParts, int alPartNum,
@@ -529,6 +591,9 @@ namespace hpl {
 		mShadowSmoothPass.Destroy();
 		mFogPass.Destroy();
 		mFogFilterPass.Destroy();
+		mGatherPass.Destroy();
+		mGatherTemporalPass.Destroy();
+		mGatherFilterPass.Destroy();
 		mComposePass.Destroy();
 	}
 
@@ -573,6 +638,39 @@ namespace hpl {
 		mlFogHeight = alHeight;
 		return	mFogImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R16G16B16A16_SFLOAT) &&
 				mFilteredFogImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R16G16B16A16_SFLOAT);
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cVulkanLighting::CreateGatherImages(VkCommandBuffer aCmd, int alWidth, int alHeight)
+	{
+		if(mGatherImage.mImage && alWidth == mlGatherWidth && alHeight == mlGatherHeight) return true;
+
+		DestroyGatherImages();
+		mlGatherWidth = alWidth;
+		mlGatherHeight = alHeight;
+		for(int i=0; i<2; ++i)
+		{
+			if(	mvGatherLightImages[i].Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R16G16B16A16_SFLOAT)==false ||
+				mvGatherDistanceImages[i].Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R32_SFLOAT)==false)
+				return false;
+		}
+		return	mFilteredGatherImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R16G16B16A16_SFLOAT) &&
+				mGatherImage.Create(mpDevice, aCmd, alWidth, alHeight, 1, VK_FORMAT_R16G16B16A16_SFLOAT);
+	}
+
+	void cVulkanLighting::DestroyGatherImages()
+	{
+		mGatherImage.Destroy(mpDevice);
+		mFilteredGatherImage.Destroy(mpDevice);
+		for(int i=0; i<2; ++i)
+		{
+			mvGatherLightImages[i].Destroy(mpDevice);
+			mvGatherDistanceImages[i].Destroy(mpDevice);
+		}
+		mlGatherWidth = 0;
+		mlGatherHeight = 0;
+		mbGatherUsed = false;
 	}
 
 	//-----------------------------------------------------------------------
@@ -663,6 +761,12 @@ namespace hpl {
 		aResources.SetImage(eLightingBinding_ShadowEdges, mShadowEdgeImage.mView);
 		aResources.SetImage(eLightingBinding_Fog, mFogImage.mView);
 		aResources.SetImage(eLightingBinding_FilteredFog, mFilteredFogImage.mView);
+		aResources.SetImage(eLightingBinding_Gather, mGatherImage.mView);
+		aResources.SetImage(eLightingBinding_OldGatherLight, mvGatherLightImages[1 - mlGatherImage].mView);
+		aResources.SetImage(eLightingBinding_NewGatherLight, mvGatherLightImages[mlGatherImage].mView);
+		aResources.SetImage(eLightingBinding_OldGatherDistance, mvGatherDistanceImages[1 - mlGatherImage].mView);
+		aResources.SetImage(eLightingBinding_NewGatherDistance, mvGatherDistanceImages[mlGatherImage].mView);
+		aResources.SetImage(eLightingBinding_FilteredGather, mFilteredGatherImage.mView);
 
 		////////////////////////////
 		// Light
@@ -718,6 +822,30 @@ namespace hpl {
 		frame.mvCounts[2] = mScene.GetInstanceNum();
 		frame.mvCounts[3] = (int)mpDevice->GetFrameCount();
 
+		////////////////////////////
+		// The last frame must be the one right before this
+		frame.mvGather[0] = mSettings.mbDetailedIndirectLight ? 1 : 0;
+		frame.mvGather[1] = mbGatherUsed && mlGatherFrame + 1 == (unsigned long long)mpDevice->GetFrameCount() ? 1 : 0;
+		frame.mvGather[2] = mlGatherWidth;
+		frame.mvGather[3] = mlGatherHeight;
+		memcpy(frame.mvOldView, mvOldView, sizeof(mvOldView));
+		memcpy(frame.mvOldFarPlane, mvOldFarPlane, sizeof(mvOldFarPlane));
+
+		//The camera only turns and moves, so the inverse is simple
+		const float *pInvView = aFrame.mvInvView;
+		for(int i=0; i<3; ++i)
+		{
+			mvOldView[i*4+3] = 0;
+			for(int j=0; j<3; ++j)
+			{
+				mvOldView[i*4+j] = pInvView[j*4+i];
+				mvOldView[i*4+3] -= pInvView[j*4+i] * pInvView[j*4+3];
+			}
+			mvOldView[12+i] = 0;
+		}
+		mvOldView[15] = 1;
+		memcpy(mvOldFarPlane, frame.mvFarPlane, sizeof(mvOldFarPlane));
+
 		const VkDeviceSize lAlign = 256;	//The most any GPU asks for
 		const std::vector<cLightingLight> *vLightLists[3] = { &mvShadowLights, &mvDirectLights, &mvLights };	//The order the shaders use
 		const VkDeviceSize lLightBufferSize = (frame.mvCounts[1] + 1) * sizeof(cLightingLight);	//Never 0
@@ -771,9 +899,9 @@ namespace hpl {
 		mpGfx->LogFrameTimes();
 		if(mlTimedFrames > 0)
 		{
-			Log(" Lighting GPU time, average of %d frames: geometry %.2f ms, probes %.2f ms, shadows %.2f ms, haze %.2f ms, compose %.2f ms\n", mlTimedFrames,
+			Log(" Lighting GPU time, average of %d frames: geometry %.2f ms, probes %.2f ms, shadows %.2f ms, haze %.2f ms, indirect light %.2f ms, compose %.2f ms\n", mlTimedFrames,
 				GetPassTime(eLightingPass_Geometry), GetPassTime(eLightingPass_Probes), GetPassTime(eLightingPass_Shadows),
-				GetPassTime(eLightingPass_Fog), GetPassTime(eLightingPass_Compose));
+				GetPassTime(eLightingPass_Fog), GetPassTime(eLightingPass_Gather), GetPassTime(eLightingPass_Compose));
 		}
 		mlTimedFrames = 0;
 		for(int i=0; i<eLightingPass_LastEnum; ++i) mvPassTimes[i] = 0;

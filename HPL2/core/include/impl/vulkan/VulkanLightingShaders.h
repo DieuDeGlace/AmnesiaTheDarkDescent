@@ -71,6 +71,9 @@ layout(std140, row_major, binding = 0) uniform cFrame
 	ivec4 vProbeDims;		//xyz number of probes, w lights that are drawn here
 	vec4 vProbeParams;		//x distance between probes, y 1 if light is physical, z strength of the indirect light
 	ivec4 vCounts;			//x shadow lights, y all lights, z instances, w frame
+	ivec4 vGather;			//x if indirect light is gathered on the screen, y if there is a last frame of it, zw size
+	mat4 mtxOldView;		//Camera of the last frame
+	vec4 vOldFarPlane;
 } gFrame;
 
 //The lights with ray traced shadows are first, then the others that are drawn here
@@ -334,6 +337,12 @@ ivec2 ShadowToScreen(ivec2 avPixel)
 	return min(avPixel * gFrame.vScreen.z + gFrame.vScreen.z / 2, gFrame.vScreen.xy - 1);
 }
 
+//The same for the gathered indirect light, that always has a fourth of the resolution
+ivec2 GatherToScreen(ivec2 avPixel)
+{
+	return min(avPixel * 4 + 2, gFrame.vScreen.xy - 1);
+}
+
 //If a position is on the same flat surface. Keeps shadows from leaking over edges when filtering.
 bool IsSameSurface(vec3 avPos, vec3 avNormal, vec3 avOtherPos)
 {
@@ -343,27 +352,9 @@ bool IsSameSurface(vec3 avPos, vec3 avNormal, vec3 avOtherPos)
 
 	//-----------------------------------------
 
-	//Gathers the light that reaches each probe. A workgroup is one probe and the invocations share its rays.
-	//The light is stored as spherical harmonics with two bands.
-	static const char *gpLightingProbePass =
+	//Direct light where a ray has hit something
+	static const char *gpLightingDirectLight =
 R"GLSL(
-layout(local_size_x = 32) in;
-
-layout(std430, binding = 4) readonly buffer cProbeUpdates { ivec4 gvProbeUpdates[]; };	//xyz cell, w if it is a new probe
-
-layout(binding = 5, rgba16f) uniform image3D gProbe0;		//w is 1 if the probe can be used
-layout(binding = 6, rgba16f) uniform image3D gProbeX;
-layout(binding = 7, rgba16f) uniform image3D gProbeY;
-layout(binding = 8, rgba16f) uniform image3D gProbeZ;
-
-const float kRayMaxT = 20.0;
-const float kMaxBackFaces = 0.25;	//A probe that sees more back faces than this is inside of something
-
-shared vec4 gvSum0[32];				//w is number of back faces
-shared vec4 gvSumX[32];
-shared vec4 gvSumY[32];
-shared vec4 gvSumZ[32];
-
 uint glSeed;
 
 float GetRandom()
@@ -443,6 +434,70 @@ vec3 GetDirectLight(vec3 avPos, vec3 avNormal)
 	if(IsLightVisible(avPos + avNormal * 0.03, vSource.xyz, vSource.w) == false) return vAmbient;
 	return vAmbient + vPicked * (fTotalWeight / fPickedWeight);
 }
+)GLSL";
+
+	//-----------------------------------------
+
+	//Reads the light in the probe grid
+	static const char *gpLightingProbeLight =
+R"GLSL(
+//Same textures as in the probe pass
+layout(binding = 9) uniform sampler3D gProbe0;
+layout(binding = 10) uniform sampler3D gProbeX;
+layout(binding = 11) uniform sampler3D gProbeY;
+layout(binding = 12) uniform sampler3D gProbeZ;
+
+//Fades out before the edge of the grid is reached
+float GetGridFade(vec3 avPos)
+{
+	vec3 vEdge = vec3(gFrame.vProbeDims.xyz / 2 - 1) - abs(avPos - gFrame.vCameraPos.xyz) / gFrame.vProbeParams.x;
+	return clamp(min(vEdge.x, min(vEdge.y, vEdge.z)) / 1.5, 0.0, 1.0);
+}
+
+vec3 GetIndirectLight(vec3 avPos, vec3 avNormal, vec3 avToCamera)
+{
+	float fSpacing = gFrame.vProbeParams.x;
+	float fFade = GetGridFade(avPos);
+	if(fFade <= 0.0) return vec3(0.0);
+
+	//Away from the surface, so that probes on the other side of a wall count less
+	vec3 vSamplePos = avPos + (avNormal * 0.3 + avToCamera * 0.1) * fSpacing;
+	vec3 vCoord = vSamplePos / (fSpacing * vec3(gFrame.vProbeDims.xyz));
+
+	vec4 vLight0 = textureLod(gProbe0, vCoord, 0.0);
+	if(vLight0.w < 0.01) return vec3(0.0);
+	vec3 vLight = vLight0.rgb;
+	vLight += textureLod(gProbeX, vCoord, 0.0).rgb * avNormal.x;
+	vLight += textureLod(gProbeY, vCoord, 0.0).rgb * avNormal.y;
+	vLight += textureLod(gProbeZ, vCoord, 0.0).rgb * avNormal.z;
+
+	//Probes that can not be used are 0 in all textures, so this takes them out of the average
+	return max(vLight / vLight0.w, vec3(0.0)) * fFade;
+}
+)GLSL";
+
+	//-----------------------------------------
+
+	//Gathers the light that reaches each probe. A workgroup is one probe and the invocations share its rays.
+	//The light is stored as spherical harmonics with two bands.
+	static const char *gpLightingProbePass =
+R"GLSL(
+layout(local_size_x = 32) in;
+
+layout(std430, binding = 4) readonly buffer cProbeUpdates { ivec4 gvProbeUpdates[]; };	//xyz cell, w if it is a new probe
+
+layout(binding = 5, rgba16f) uniform image3D gProbe0;		//w is 1 if the probe can be used
+layout(binding = 6, rgba16f) uniform image3D gProbeX;
+layout(binding = 7, rgba16f) uniform image3D gProbeY;
+layout(binding = 8, rgba16f) uniform image3D gProbeZ;
+
+const float kRayMaxT = 20.0;
+const float kMaxBackFaces = 0.25;	//A probe that sees more back faces than this is inside of something
+
+shared vec4 gvSum0[32];				//w is number of back faces
+shared vec4 gvSumX[32];
+shared vec4 gvSumY[32];
+shared vec4 gvSumZ[32];
 
 void main()
 {
@@ -1034,16 +1089,196 @@ void main()
 
 	//-----------------------------------------
 
+	//The probes are too far apart to know what is going on in a corner or under a table. So a few short rays are traced from what is on
+	//the screen, in a fourth of the resolution. What they hit is lit like in the probe pass, and rays that hit nothing get the light
+	//from the probes at their end.
+	static const char *gpLightingGatherPass =
+R"GLSL(
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 25, rgba16f) writeonly uniform image2D gGatherMap;
+
+const int kRays = 2;
+const float kGatherMaxT = 2.0;		//A bit more than the distance between two probes
+const float kMaxLight = 2.0;		//More from a single ray is noise
+
+//Spreads the 64 patterns so that any 8x8 pixels have one of each
+int GetPattern(ivec2 avPixel)
+{
+	const int vPattern[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+	const int vBlock[4] = int[4](0, 2, 3, 1);
+	return vPattern[(avPixel.y & 3) * 4 + (avPixel.x & 3)] * 4 + vBlock[((avPixel.y >> 2) & 1) * 2 + ((avPixel.x >> 2) & 1)];
+}
+
+//Light that comes from a direction, from the same numbers that give the light on a surface
+vec3 GetProbeRadiance(vec3 avPos, vec3 avDir)
+{
+	vec3 vCoord = avPos / (gFrame.vProbeParams.x * vec3(gFrame.vProbeDims.xyz));
+	vec4 vLight0 = textureLod(gProbe0, vCoord, 0.0);
+	if(vLight0.w < 0.01) return vec3(0.0);
+	vec3 vLight = textureLod(gProbeX, vCoord, 0.0).rgb * avDir.x + textureLod(gProbeY, vCoord, 0.0).rgb * avDir.y + textureLod(gProbeZ, vCoord, 0.0).rgb * avDir.z;
+	return max((vLight0.rgb + vLight * 1.5) / vLight0.w, vec3(0.0));
+}
+
+void main()
+{
+	ivec2 vPixel = ivec2(gl_GlobalInvocationID.xy);
+	if(any(greaterThanEqual(vPixel, gFrame.vGather.zw))) return;
+
+	ivec2 vScreenPixel = GatherToScreen(vPixel);
+	float fDepth = GetDepth(vScreenPixel);
+	vec3 vViewPos = GetViewPos(vScreenPixel, fDepth);
+	vec3 vPos = (gFrame.mtxInvView * vec4(vViewPos, 1.0)).xyz;
+	float fFade = GetGridFade(vPos);
+	if(fDepth <= 0.0001 || fFade <= 0.0)
+	{
+		imageStore(gGatherMap, vPixel, vec4(0.0));
+		return;
+	}
+
+	vec3 vNormal = mat3(gFrame.mtxInvView) * GetViewNormal(vScreenPixel);
+	vec3 vRayPos = vPos + vNormal * (0.03 - vViewPos.z * 0.001);
+	vec3 vSide = normalize(abs(vNormal.y) < 0.9 ? cross(vNormal, vec3(0.0, 1.0, 0.0)) : cross(vNormal, vec3(1.0, 0.0, 0.0)));
+	vec3 vUp = cross(vSide, vNormal);
+
+	int lFrame = gFrame.vCounts.w & 1023;
+	float fPattern = float(GetPattern(vPixel));
+	glSeed = uint(vPixel.x) * 73856093u ^ uint(vPixel.y) * 19349663u ^ uint(lFrame) * 2654435761u;
+	GetRandom();
+
+	vec3 vSum = vec3(0.0);
+	for(int i = 0; i < kRays; ++i)
+	{
+		//More rays where the surface faces, so that all count the same. Other directions in each pixel and frame.
+		float fOut = fract((fPattern + 0.5) / 64.0 + float(lFrame) * 0.61803399 + float(i) * 0.5);
+		float fAngle = 2.0 * kPi * fract(fPattern * 0.61803399 + float(lFrame) * 0.75487767 + float(i) * 0.25);
+		vec3 vDir = normalize((vSide * cos(fAngle) + vUp * sin(fAngle)) * sqrt(fOut) + vNormal * sqrt(1.0 - fOut));
+
+		cHit hit;
+		if(TraceClosest(vRayPos, vDir, kGatherMaxT, kRayMask_Light, hit) == false)
+		{
+			vSum += GetProbeRadiance(vRayPos + vDir * kGatherMaxT, vDir);
+			continue;
+		}
+
+		vec3 vHitNormal, vAlbedo;
+		GetSurface(hit, vHitNormal, vAlbedo);
+		if(dot(vHitNormal, vDir) > 0.0) continue;
+		if(IsPhysical()) vAlbedo = ToLinear(vAlbedo);
+		vSum += min(GetDirectLight(vRayPos + vDir * hit.fT, vHitNormal) * vAlbedo, vec3(kMaxLight));
+	}
+	imageStore(gGatherMap, vPixel, vec4(vSum * (fFade / float(kRays)), 1.0));
+}
+)GLSL";
+
+	//-----------------------------------------
+
+	//Averages the rays of many frames. The place in the last frame comes from the depth, and it must have had the same distance.
+	static const char *gpLightingGatherTemporalPass =
+R"GLSL(
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 25, rgba16f) readonly uniform image2D gGatherMap;
+layout(binding = 26, rgba16f) readonly uniform image2D gOldLight;		//w is the number of frames in it
+layout(binding = 27, rgba16f) writeonly uniform image2D gNewLight;
+layout(binding = 28, r32f) readonly uniform image2D gOldDistance;
+layout(binding = 29, r32f) writeonly uniform image2D gNewDistance;
+
+const float kMaxFrames = 16.0;
+
+void main()
+{
+	ivec2 vPixel = ivec2(gl_GlobalInvocationID.xy);
+	if(any(greaterThanEqual(vPixel, gFrame.vGather.zw))) return;
+
+	vec4 vNew = imageLoad(gGatherMap, vPixel);
+	ivec2 vScreenPixel = GatherToScreen(vPixel);
+	vec3 vViewPos = GetViewPos(vScreenPixel, GetDepth(vScreenPixel));
+	vec4 vOld = vec4(0.0);
+	float fWeight = 0.0;
+	if(gFrame.vGather.y != 0 && vNew.w > 0.5)
+	{
+		vec3 vOldPos = (gFrame.mtxOldView * (gFrame.mtxInvView * vec4(vViewPos, 1.0))).xyz;
+		if(vOldPos.z < -0.01)
+		{
+			vec2 vOldScreen = vOldPos.xy * gFrame.vOldFarPlane.z / (-vOldPos.z * gFrame.vOldFarPlane.xy) * 0.5 + 0.5;
+			//Opposite of GatherToScreen
+			vec2 vOldPixel = (vOldScreen * vec2(gFrame.vScreen.xy) - 2.5) / 4.0;
+			ivec2 vBase = ivec2(floor(vOldPixel));
+			vec2 vFrac = vOldPixel - vec2(vBase);
+			//Surfaces that are seen from the side have very different distances in two pixels
+			float fFacing = max(abs(dot(GetViewNormal(vScreenPixel), normalize(vViewPos))), 0.1);
+			float fMaxDiff = -vOldPos.z * 0.02 / fFacing + 0.02;
+			for(int i = 0; i < 4; ++i)
+			{
+				ivec2 vStep = ivec2(i & 1, i >> 1);
+				ivec2 vSample = vBase + vStep;
+				if(any(lessThan(vSample, ivec2(0))) || any(greaterThanEqual(vSample, gFrame.vGather.zw))) continue;
+				if(abs(imageLoad(gOldDistance, vSample).r + vOldPos.z) > fMaxDiff) continue;
+
+				vec2 vPart = mix(1.0 - vFrac, vFrac, vec2(vStep));
+				vOld += imageLoad(gOldLight, vSample) * vPart.x * vPart.y;
+				fWeight += vPart.x * vPart.y;
+			}
+		}
+	}
+
+	float fFrames = 1.0;
+	vec3 vLight = vNew.rgb;
+	if(fWeight > 0.05)
+	{
+		vOld /= fWeight;
+		fFrames = min(vOld.w + 1.0, kMaxFrames);
+		vLight = mix(vOld.rgb, vNew.rgb, 1.0 / fFrames);
+	}
+	imageStore(gNewLight, vPixel, vec4(vLight, fFrames));
+	imageStore(gNewDistance, vPixel, vec4(-vViewPos.z));
+}
+)GLSL";
+
+	//-----------------------------------------
+
+	//Averages 8x8 pixels on the same surface
+	static const char *gpLightingGatherFilterPass =
+R"GLSL(
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 27, rgba16f) readonly uniform image2D gNewLight;
+layout(binding = 30, rgba16f) writeonly uniform image2D gFilteredGatherMap;
+
+void main()
+{
+	ivec2 vPixel = ivec2(gl_GlobalInvocationID.xy);
+	if(any(greaterThanEqual(vPixel, gFrame.vGather.zw))) return;
+
+	ivec2 vScreenPixel = GatherToScreen(vPixel);
+	vec4 vCenter = imageLoad(gNewLight, vPixel);
+	vec3 vPos = GetViewPos(vScreenPixel, GetDepth(vScreenPixel));
+	vec3 vNormal = GetViewNormal(vScreenPixel);
+
+	//Few frames have more noise, so look farther away
+	int lStep = vCenter.w < 4.0 ? 2 : 1;
+	vec4 vSum = vec4(vCenter.rgb, 1.0) * 0.01;
+	for(int y = -4; y < 4; ++y)
+	for(int x = -4; x < 4; ++x)
+	{
+		ivec2 vSample = clamp(vPixel + ivec2(x, y) * lStep, ivec2(0), gFrame.vGather.zw - 1);
+		ivec2 vSampleScreen = GatherToScreen(vSample);
+		if(IsSameSurface(vPos, vNormal, GetViewPos(vSampleScreen, GetDepth(vSampleScreen))) == false) continue;
+
+		float fWeight = max(dot(vNormal, GetViewNormal(vSampleScreen)), 0.0);
+		vSum += vec4(imageLoad(gNewLight, vSample).rgb, 1.0) * fWeight * fWeight * fWeight;
+	}
+	imageStore(gFilteredGatherMap, vPixel, vec4(vSum.rgb / vSum.w, 1.0));
+}
+)GLSL";
+
+	//-----------------------------------------
+
 	//Adds the indirect light and the shadow lights to the accumulation buffer, in full resolution
 	static const char *gpLightingComposePass =
 R"GLSL(
 layout(local_size_x = 8, local_size_y = 8) in;
-
-//Same textures as in the probe pass
-layout(binding = 9) uniform sampler3D gProbe0;
-layout(binding = 10) uniform sampler3D gProbeX;
-layout(binding = 11) uniform sampler3D gProbeY;
-layout(binding = 12) uniform sampler3D gProbeZ;
 
 layout(binding = 13, rgba8) readonly uniform image2D gDiffuseMap;
 layout(binding = 16, rgba8) readonly uniform image2D gSpecularMap;
@@ -1051,29 +1286,32 @@ layout(binding = 17, rgba16f) uniform image2D gAccumBuffer;
 layout(binding = 21, rgba32ui) readonly uniform uimage2D gShadowMap;
 layout(binding = 20) uniform sampler1D gFalloffMap;
 layout(binding = 24, rgba16f) readonly uniform image2D gFogMap;
+layout(binding = 30, rgba16f) readonly uniform image2D gGatherMap;
 
-vec3 GetIndirectLight(vec3 avPos, vec3 avNormal, vec3 avToCamera)
+//The four closest gathered pixels on the same surface. Normal maps have more details than those, and the difference comes from the probes.
+vec3 GetGatheredLight(ivec2 avPixel, vec3 avViewPos, vec3 avViewNormal, vec3 avPos, vec3 avNormal, vec3 avToCamera)
 {
-	float fSpacing = gFrame.vProbeParams.x;
-
-	//Fade out before the edge of the grid is reached
-	vec3 vEdge = vec3(gFrame.vProbeDims.xyz / 2 - 1) - abs(avPos - gFrame.vCameraPos.xyz) / fSpacing;
-	float fFade = clamp(min(vEdge.x, min(vEdge.y, vEdge.z)) / 1.5, 0.0, 1.0);
-	if(fFade <= 0.0) return vec3(0.0);
-
-	//Away from the surface, so that probes on the other side of a wall count less
-	vec3 vSamplePos = avPos + (avNormal * 0.3 + avToCamera * 0.1) * fSpacing;
-	vec3 vCoord = vSamplePos / (fSpacing * vec3(gFrame.vProbeDims.xyz));
-
-	vec4 vLight0 = textureLod(gProbe0, vCoord, 0.0);
-	if(vLight0.w < 0.01) return vec3(0.0);
-	vec3 vLight = vLight0.rgb;
-	vLight += textureLod(gProbeX, vCoord, 0.0).rgb * avNormal.x;
-	vLight += textureLod(gProbeY, vCoord, 0.0).rgb * avNormal.y;
-	vLight += textureLod(gProbeZ, vCoord, 0.0).rgb * avNormal.z;
-
-	//Probes that can not be used are 0 in all textures, so this takes them out of the average
-	return max(vLight / vLight0.w, vec3(0.0)) * fFade;
+	vec2 vGatherPos = (vec2(avPixel) - 2.0) / 4.0;
+	ivec2 vBase = ivec2(floor(vGatherPos));
+	vec2 vFrac = vGatherPos - vec2(vBase);
+	vec4 vSum = vec4(0.0);
+	vec3 vNormalSum = vec3(0.0);
+	for(int i = 0; i < 4; ++i)
+	{
+		ivec2 vStep = ivec2(i & 1, i >> 1);
+		ivec2 vSample = clamp(vBase + vStep, ivec2(0), gFrame.vGather.zw - 1);
+		ivec2 vSampleScreen = GatherToScreen(vSample);
+		vec3 vSampleNormal = GetViewNormal(vSampleScreen);
+		vec2 vPart = mix(1.0 - vFrac, vFrac, vec2(vStep));
+		float fWeight = (vPart.x * vPart.y + 0.001) * (0.01 + max(dot(avViewNormal, vSampleNormal), 0.0));
+		if(IsSameSurface(avViewPos, avViewNormal, GetViewPos(vSampleScreen, GetDepth(vSampleScreen))) == false) fWeight *= 0.001;
+		vSum += vec4(imageLoad(gGatherMap, vSample).rgb, 1.0) * fWeight;
+		vNormalSum += vSampleNormal * fWeight;
+	}
+	vec3 vLight = vSum.rgb / vSum.w;
+	vec3 vGatherNormal = mat3(gFrame.mtxInvView) * normalize(vNormalSum);
+	if(dot(vGatherNormal, avNormal) > 0.999) return vLight;
+	return max(vLight + GetIndirectLight(avPos, avNormal, avToCamera) - GetIndirectLight(avPos, vGatherNormal, avToCamera), vLight * 0.2);
 }
 
 //The shadow map pixels around a pixel and how much of each to use
@@ -1153,7 +1391,8 @@ void main()
 
 	const bool bPhysical = IsPhysical();
 	vec3 vLinearAlbedo = ToLinear(vAlbedo);
-	vec3 vSum = (bPhysical ? vLinearAlbedo : vAlbedo) * GetIndirectLight(vPos, vNormal, vToCamera) * gFrame.vProbeParams.z;
+	vec3 vIndirect = gFrame.vGather.x != 0 ? GetGatheredLight(vPixel, vViewPos, vViewNormal, vPos, vNormal, vToCamera) : GetIndirectLight(vPos, vNormal, vToCamera);
+	vec3 vSum = (bPhysical ? vLinearAlbedo : vAlbedo) * vIndirect * gFrame.vProbeParams.z;
 
 	////////////////////////////
 	// Lights that the deferred renderer has skipped. Point lights look the same as there.

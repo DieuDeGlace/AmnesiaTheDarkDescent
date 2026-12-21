@@ -41,6 +41,7 @@ namespace hpl {
 		eLightingPass_Probes,			//Light that reaches the probes
 		eLightingPass_Shadows,			//Shadow rays and filtering
 		eLightingPass_Fog,				//Haze around flames
+		eLightingPass_Gather,			//Indirect light on the screen
 		eLightingPass_Compose,			//Adds the result to the screen
 		eLightingPass_LastEnum,
 	};
@@ -103,6 +104,8 @@ namespace hpl {
 		bool CreateProbeImages(VkCommandBuffer aCmd);
 		bool CreateShadowImages(VkCommandBuffer aCmd, int alWidth, int alHeight);
 		bool CreateFogImages(VkCommandBuffer aCmd, int alWidth, int alHeight);
+		bool CreateGatherImages(VkCommandBuffer aCmd, int alWidth, int alHeight);
+		void DestroyGatherImages();
 
 		/**
 		 * Moves the grid to the camera and makes a list of the probes to update this frame.
@@ -139,6 +142,9 @@ namespace hpl {
 		cVulkanCompute mShadowSmoothPass;
 		cVulkanCompute mFogPass;
 		cVulkanCompute mFogFilterPass;
+		cVulkanCompute mGatherPass;
+		cVulkanCompute mGatherTemporalPass;
+		cVulkanCompute mGatherFilterPass;
 		cVulkanCompute mComposePass;
 
 		////////////////////////////
@@ -165,6 +171,20 @@ namespace hpl {
 		cVulkanComputeImage mFilteredFogImage;
 		int mlFogWidth;
 		int mlFogHeight;
+
+		////////////////////////////
+		// Indirect light on the screen: straight from the rays, this and the last frame of the average, and filtered
+		cVulkanComputeImage mGatherImage;
+		cVulkanComputeImage mvGatherLightImages[2];
+		cVulkanComputeImage mvGatherDistanceImages[2];
+		cVulkanComputeImage mFilteredGatherImage;
+		int mlGatherWidth;
+		int mlGatherHeight;
+		int mlGatherImage;					//Which of the two is for this frame
+		bool mbGatherUsed;
+		unsigned long long mlGatherFrame;	//When the last one was made
+		float mvOldView[16];
+		float mvOldFarPlane[4];
 
 		////////////////////////////
 		// GPU timers

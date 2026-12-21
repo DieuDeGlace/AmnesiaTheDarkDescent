@@ -265,6 +265,7 @@ void cLuxMapHandler::UpdateViewportRenderProperties()
 		settings.mShadowResolution = (eShadowMapResolution)gpBase->mpConfigHandler->mlShadowRes;
 		settings.mbPhysicalLight = gpBase->mpConfigHandler->mbPhysicalLight;
 		settings.mfFogStrength = gpBase->mpConfigHandler->mfLampHaze;
+		settings.mbDetailedIndirectLight = gpBase->mpConfigHandler->mbDetailedIndirectLight;
 		pLighting->SetSettings(settings);
 	}
 

@@ -20,6 +20,8 @@
 //Lighting test: renders a small room through the lighting layer the same way the game does, and checks the light on
 //the screen. Runs with ray tracing hardware (if there is any) and in software.
 //Offscreen, no window. Run with no arguments, or with a folder to save the images to. Exit code 0 = pass.
+//The second argument picks the parts to run, separated by commas, so that they can run at the same time:
+//common, basic_hw, basic_sw, physical_hw, physical_sw, compare. All are run without it.
 
 #include "LightingTestScene.h"
 
@@ -33,6 +35,13 @@
 int hplMain(const tString &asCommandLine){ return 0;}
 
 static int glFailures = 0;
+
+static tString gsParts;
+
+static bool RunPart(const tString& asName)
+{
+	return gsParts == "" || ("," + gsParts + ",").find("," + asName + ",") != tString::npos;
+}
 
 static void Check(bool abX, const char *asWhat)
 {
@@ -734,15 +743,14 @@ static void TestHaze(cTestRoom& aRoom, bool abSoftware)
 	TestDark(aRoom);
 
 	const cVector3f vFlame(0, 2, -1);
-	const char *pNames[5] = { "haze_off", "haze", "haze_box", "haze_wall", "haze_wall_off" };
-	std::vector<unsigned char> vPixels[5];
-	for(int i=0; i<5; ++i)
+	const char *pNames[3] = { "haze_off", "haze", "haze_box" };
+	std::vector<unsigned char> vPixels[3];
+	for(int i=0; i<3; ++i)
 	{
-		settings.mfFogStrength = i==0 || i==4 ? 0.0f : 4.0f;
+		settings.mfFogStrength = i==0 ? 0.0f : 4.0f;
 		aRoom.SetSettings(settings);
 		aRoom.Begin();
-		if(i>=3)	aRoom.mpLighting->AddShadowLight(GetFlame(cVector3f(0,2,-7), 1, cColor(0.5f, 1)));
-		else		aRoom.mpLighting->AddDirectLight(GetFlame(vFlame, 0, cColor(0.5f, 1)));
+		aRoom.mpLighting->AddDirectLight(GetFlame(vFlame, 0, cColor(0.5f, 1)));
 		//Right below the flame, so the air under it is in the shadow
 		if(i==2) aRoom.AddCube(cVector3f(0,1.5f,-1), cVector3f(1.5f,0.1f,1.5f), true);
 		aRoom.End();
@@ -796,10 +804,127 @@ static void TestHaze(cTestRoom& aRoom, bool abSoftware)
 	printf("     above the flame %.4f and with a box below it %.4f, below %.4f and %.4f\n", vHaze[0][0], vHaze[1][0], vHaze[0][1], vHaze[1][1]);
 	Check(vHaze[1][1] < vHaze[0][1]*0.6f && vHaze[1][0] > vHaze[0][0]*0.8f, "shadows in the haze");
 
-	int lBrightest = 0;
-	for(size_t i=0; i<vPixels[3].size(); ++i) if(i%4 != 3) lBrightest = cMath::Max(lBrightest, (int)vPixels[3][i] - (int)vPixels[4][i]);
-	printf("     most haze with a flame behind the wall %d\n", lBrightest);
-	Check(lBrightest <= 1, "no haze from a flame behind a wall");
+	////////////////////////////
+	// A flame behind the wall. The indirect light always changes a little, so the haze is turned on and off many times. Half of
+	// the pictures without haze are compared with the other half, to know how much of the difference is something else.
+	std::vector<int> vSums[3];
+	for(int i=0; i<3; ++i) vSums[i].resize(vPixels[0].size(), 0);
+	const int lRounds = 40;
+	for(int i=0; i<60 + lRounds*4; ++i)
+	{
+		//None, haze, none, haze. Only the settings are changed, so the indirect light goes on.
+		const int lTurn = i % 4;
+		settings.mfFogStrength = lTurn & 1 ? 4.0f : 0.0f;
+		aRoom.mpLighting->SetSettings(settings);
+		aRoom.Begin();
+		aRoom.mpLighting->AddShadowLight(GetFlame(cVector3f(0,2,-7), 1, cColor(0.5f, 1)));
+		aRoom.End();
+		if(i >= 60)
+		{
+			aRoom.Read("haze_wall");
+			std::vector<int>& vSum = vSums[lTurn==0 ? 0 : (lTurn==2 ? 1 : 2)];
+			for(size_t j=0; j<vSum.size(); ++j) vSum[j] += aRoom.mvPixels[j];
+		}
+		aRoom.Swap();
+	}
+	float fMostHaze = 0, fMostOther = 0;
+	for(size_t i=0; i<vSums[0].size(); ++i)
+	{
+		if(i%4 == 3) continue;
+		fMostHaze = cMath::Max(fMostHaze, (vSums[2][i] - vSums[0][i] - vSums[1][i]) / (2.0f*lRounds));
+		fMostOther = cMath::Max(fMostOther, fabsf((float)(vSums[1][i] - vSums[0][i])) / lRounds);
+	}
+	printf("     flame behind the wall: most haze %.2f, difference without haze %.2f\n", fMostHaze, fMostOther);
+	Check(fMostHaze <= 1, "no haze from a flame behind a wall");
+}
+
+//----------------------------------------------------
+
+/**
+ * Indirect light gathered on the screen, compared with the grid alone. A light that the normal renderer draws, so nothing else is added.
+ */
+static void TestDetailedIndirect(cTestRoom& aRoom, bool abSoftware)
+{
+	const cLightingLight light = GetFlame(cVector3f(0, 3.2f, 1), 0, cColor(6, 1));
+	const cVector3f vUnderBox(-2, 0, -0.8f);
+	float vAverage[2], vOpen[2], vBox[2];
+	for(int lDetailed=0; lDetailed<2; ++lDetailed)
+	{
+		cLightingSettings settings = GetSettings(abSoftware, eShadowMapQuality_Medium, eShadowMapResolution_High);
+		settings.mbPhysicalLight = true;
+		settings.mbDetailedIndirectLight = lDetailed==1;
+		aRoom.SetSettings(settings);
+		for(int lBox=0; lBox<2; ++lBox)
+		{
+			float fMin = 1000, fMax = 0;
+			for(int i=0; i<150; ++i)
+			{
+				aRoom.Begin();
+				aRoom.mpLighting->AddLight(light);
+				//Large and just above the floor
+				if(lBox==1) aRoom.AddCube(cVector3f(-2,0.3f,-1), cVector3f(3,0.2f,3), true);
+				aRoom.End();
+				if(i >= 100 && i % 10 == 9)
+				{
+					aRoom.Read(tString(lDetailed ? "gather" : "grid") + (lBox ? "_box" : ""));
+					fMin = cMath::Min(fMin, aRoom.GetAverage());
+					fMax = cMath::Max(fMax, aRoom.GetAverage());
+				}
+				aRoom.Swap();
+			}
+			if(lBox==1)
+			{
+				vBox[lDetailed] = aRoom.GetColor(vUnderBox).x;
+				continue;
+			}
+			vOpen[lDetailed] = aRoom.GetColor(vUnderBox).x;
+			vAverage[lDetailed] = aRoom.GetAverage();
+			if(lDetailed==0) continue;
+			Check(fMax - fMin < 0.02f * fMax + 0.1f, "detailed indirect light is stable");
+
+			////////////////////////////
+			// Noise: pixels next to each other in the middle of the floor and the back wall
+			double fNoise = 0;
+			int lCount = 0;
+			for(int y=20; y<glSize-20; ++y) for(int x=100; x<156; ++x)
+			{
+				const int lA = aRoom.mvPixels[(y*glSize+x)*4+1], lB = aRoom.mvPixels[(y*glSize+x+8)*4+1];
+				if(lA > 20 && abs(lA-lB) < 30){ fNoise += abs(lA-lB); ++lCount; }
+			}
+			printf("     difference between pixels close to each other %.2f\n", fNoise / cMath::Max(lCount, 1));
+			Check(fNoise / cMath::Max(lCount, 1) < 2.5, "detailed indirect light has little noise");
+
+			////////////////////////////
+			// Walk to the side, then compare with a picture from the same place that had time to settle
+			std::vector<unsigned char> vMoving;
+			const cVector3f vCamera = aRoom.mScene.mvCamera;
+			for(int i=0; i<60; ++i)
+			{
+				if(i <= 20)
+				{
+					//What the camera sees is made again for each step
+					aRoom.mpGfx->WaitAndFinishRendering();
+					aRoom.mScene.Destroy(aRoom.mpGfx);
+					aRoom.mScene.mvCamera = vCamera + cVector3f(0.02f*(20-i),0,0);
+					aRoom.mScene.CreateGBuffer(aRoom.mpGfx, glSize, glSize);
+				}
+				aRoom.Begin();
+				aRoom.mpLighting->AddLight(light);
+				aRoom.End();
+				if(i==20 || i==59) aRoom.Read("gather_moving");
+				if(i==20) vMoving = aRoom.mvPixels;
+				aRoom.Swap();
+			}
+			int lDifferent = 0;
+			for(size_t i=0; i<vMoving.size(); ++i) if(abs((int)vMoving[i] - (int)aRoom.mvPixels[i]) > 8) ++lDifferent;
+			printf("     %d of %d values are different after moving\n", lDifferent, (int)vMoving.size());
+			Check(lDifferent < (int)vMoving.size()/100, "detailed indirect light while the camera moves");
+		}
+	}
+	printf("     average: grid %.2f, detailed %.2f\n     floor: grid %.1f and under a box %.1f, detailed %.1f and %.1f\n",
+			vAverage[0], vAverage[1], vOpen[0], vBox[0], vOpen[1], vBox[1]);
+	Check(fabsf(vAverage[1] - vAverage[0]) < vAverage[0]*0.15f, "detailed indirect light is as bright as the grid");
+	Check(vBox[1] < vOpen[1]*0.6f && vBox[1] < vBox[0]*0.8f, "less indirect light under a box");
 }
 
 //----------------------------------------------------
@@ -850,8 +975,9 @@ int main(int argc, char *argv[])
 	}
 
 	{
-		TestTextures(pGfx);
-		if(pGfx->GetDevice()->GetRayQuerySupported()) TestChandelier(pGfx, argc > 1 ? argv[1] : "");
+		if(argc > 2) gsParts = argv[2];
+		if(RunPart("common")) TestTextures(pGfx);
+		if(RunPart("common") && pGfx->GetDevice()->GetRayQuerySupported()) TestChandelier(pGfx, argc > 1 ? argv[1] : "");
 
 		cTestRoom room(pGfx);
 		if(argc > 1) room.msFolder = argv[1];
@@ -863,15 +989,24 @@ int main(int argc, char *argv[])
 			printf("\nRays in %s\n", bSoftware ? "software" : "hardware");
 			room.msPrefix = bSoftware ? "sw_" : "hw_";
 
-			room.SetSettings(GetSettings(bSoftware, eShadowMapQuality_Medium, eShadowMapResolution_High));
-			TestDark(room);
-			TestShadows(room);
-			TestAnimation(room, bSoftware);
-			TestSoftEdges(room, bSoftware);
-			TestIndirect(room, bSoftware);
-			TestQuality(room, bSoftware);
-			TestPhysicalLight(room, bSoftware);
-			TestHaze(room, bSoftware);
+			const tString sSuffix = bSoftware ? "_sw" : "_hw";
+			if(RunPart("basic" + sSuffix))
+			{
+				room.SetSettings(GetSettings(bSoftware, eShadowMapQuality_Medium, eShadowMapResolution_High));
+				TestDark(room);
+				TestShadows(room);
+				TestAnimation(room, bSoftware);
+				TestSoftEdges(room, bSoftware);
+				TestIndirect(room, bSoftware);
+				TestQuality(room, bSoftware);
+			}
+			if(RunPart("physical" + sSuffix))
+			{
+				TestPhysicalLight(room, bSoftware);
+				TestHaze(room, bSoftware);
+				TestDetailedIndirect(room, bSoftware);
+			}
+			if(RunPart("compare")==false) continue;
 
 			////////////////////////////
 			// Same picture both ways

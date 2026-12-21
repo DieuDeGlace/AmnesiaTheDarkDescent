@@ -7,6 +7,8 @@ layer adds three things on top of them:
 - **Shadows for point lights** (candles, torches, lamps), which the original engine does not have.
 - **Haze** that glows around flames.
 
+The indirect light also has short rays from what is on the screen, for what the grid is too coarse to know.
+
 Rays use the ray tracing hardware (`VK_KHR_ray_query`) if there is any, and a BVH in a compute shader if not.
 
 ## Hard rule: sanity and gameplay lighting stay intact
@@ -41,7 +43,8 @@ Rays use the ray tracing hardware (`VK_KHR_ray_query`) if there is any, and a BV
 3. **Shadows.** One mask with 4 bits for each of up to 16 lights. Only pixels inside the radius of a light that face the light get rays.
    The mask is then filtered along surfaces, with 8 bits for each light.
 4. **Haze.** See below.
-5. **Compose.** One pass over the screen adds the direct light of all flames and shadow lights, the indirect light and the haze.
+5. **Detailed indirect light.** See below.
+6. **Compose.** One pass over the screen adds the direct light of all flames and shadow lights, the indirect light and the haze.
 
 The lights with shadows are the nearest 16 flames and point lights that use the default falloff and have no gobo. Shadows fade
 out with distance (at 18 m, or before the first light that did not get a place), so nothing pops when the selection changes.
@@ -82,6 +85,20 @@ of that still look like the original. So the picture (and only that) is lit in a
 - Other spot lights, lights with a gobo (the lantern) and lights without flames look like before.
 
 `PhysicalLight="false"` under `Graphics` in `main_settings.cfg` turns it off.
+
+## Detailed indirect light
+
+The probes are 1.5 m apart, so they do not know what is in a corner, under a table or behind a shelf (`mbDetailedIndirectLight`).
+
+- In a fourth of the resolution each pixel traces 2 rays of up to 2 m. What they hit is lit just like in the probe pass. Rays that hit
+  nothing take the light that comes from their direction out of the probes at their end. So the total stays the same as with the grid
+  alone, and there still is one bounce plus `kfBounceStrength`.
+- The result is averaged over 16 frames. The place in the last frame comes from the depth and the last camera, and is only used if
+  the distance there is the same. Then 8x8 pixels on the same surface are averaged, or 16x16 where there are few frames.
+- Compose uses the 4 closest pixels on the same surface. Normal maps have more details than that, and these still come from the grid.
+
+1.02 ms on average in 7 views of real maps with 1920x1080, 1.27 ms at most. `DetailedIndirectLight="false"` under `Graphics` in
+`main_settings.cfg` turns it off. In the test the floor under a large box goes from 52 to 14, the grid alone leaves it at 52.
 
 ## Haze
 
@@ -229,13 +246,15 @@ pixel. `TemporalAntiAliasing="false"` under `Graphics` in `main_settings.cfg` tu
   triangles tested on the CPU.
 - `VulkanLightingTest [image folder]`: renders a room and checks brightness, shadows (moved and animated objects, strength,
   edges), color bleeding, stability, light leaks, the quality levels, and that hardware and software look the same. Also
-  haze (brightness, shadows in the air, none through walls), physical light, a chandelier in a room (look at the pictures), and the color and alpha of compressed textures.
+  haze (brightness, shadows in the air, none through walls), detailed indirect light, physical light, a chandelier in a room (look at the pictures), and the color and alpha of compressed textures.
 - `VulkanToneMappingTest`: dark colors stay the same, bright ones are not cut off, and blending to the float buffer.
 - `VulkanAntiAliasingTest [picture] [result]`: edges in all directions get closer to the perfect edge, straight edges and faint
   details do not change, and too many edges are harmless. With a moving camera
   thin bars flicker less, patterns stay sharp and a moving box leaves no trail. With a raw 1920x1080 RGBA picture it smooths and times that one.
 
-The first two run in hardware and software, all with validation on.
+The first two run in hardware and software, all with validation on. `VulkanLightingTest <folder> <part>` runs only a part of it, so
+that all parts can run at the same time (`common`, `basic_hw`, `basic_sw`, `physical_hw`, `physical_sw`, `compare`). Never run
+the benchmark at the same time as something else, the times would be wrong.
 
 ## Not done
 
