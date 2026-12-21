@@ -64,6 +64,10 @@ namespace hpl {
 
 		mvGravity = cVector3f(0,-9.81f,0);
 		mfMaxTimeStep = 1.0f/60.0f;
+
+		//Newton 3 needs smaller steps than Newton 2 to keep objects that are pressed into each other apart
+		NewtonSetNumberOfSubsteps(mpNewtonWorld, 2);
+		mlInvalidMoveNum = 0;
 		
 		/////////////////////////////////
 		//Create default material.
@@ -113,9 +117,11 @@ namespace hpl {
 			while(afTimeStep>mfMaxTimeStep)
 			{
 				NewtonUpdate(mpNewtonWorld, mfMaxTimeStep);
+				UndoInvalidMoves();
 				afTimeStep -= mfMaxTimeStep;
 			}
 			NewtonUpdate(mpNewtonWorld, afTimeStep);
+			UndoInvalidMoves();
 		}
 		//lUpdate++;
 		//cPhysicsBodyNewton::SetUseCallback(true);
@@ -128,6 +134,21 @@ namespace hpl {
 		}
 	}
 	
+	//-----------------------------------------------------------------------
+
+	void cPhysicsWorldNewton::UndoInvalidMoves()
+	{
+		for(tPhysicsBodyListIt it = mlstBodies.begin(); it != mlstBodies.end(); ++it)
+		{
+			cPhysicsBodyNewton* pBody = static_cast<cPhysicsBodyNewton*>(*it);
+			if(pBody->UndoInvalidMove() == false) continue;
+
+			//Do not fill the log
+			if(mlInvalidMoveNum < 20) Warning("Body '%s' got an invalid speed and was put back\n", pBody->GetName().c_str());
+			++mlInvalidMoveNum;
+		}
+	}
+
 	//-----------------------------------------------------------------------
 
 	void cPhysicsWorldNewton::SetMaxTimeStep(float afTimeStep)

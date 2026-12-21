@@ -94,6 +94,8 @@ namespace hpl {
 		
 		void DeleteLowLevel();
 
+		bool UndoInvalidMove();
+
 		static void SetUseCallback(bool abX){ mbUseCallback = abX;}
 	private:
 		
@@ -104,6 +106,8 @@ namespace hpl {
 		NewtonWorld *mpNewtonWorld;
 
 		cPhysicsBodyNewtonCallback *mpCallback;
+
+		bool mbInvalidMove;
 
 		static bool mbUseCallback;
 

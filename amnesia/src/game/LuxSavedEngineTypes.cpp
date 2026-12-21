@@ -24,6 +24,25 @@
 #include "LuxMap.h"
 
 //////////////////////////////////////////////////////////////////////////
+// HELPERS
+//////////////////////////////////////////////////////////////////////////
+
+//------------------------------------------------------------------------
+
+//Older versions could throw objects far out of the map. Entities are created at their start position before
+//the saved one is set, so skipping an invalid position puts them back there.
+static bool TransformIsValid(const cMatrixf& a_mtxTransform)
+{
+	const float fMaxPos = 100000.0f;
+	cVector3f vPos = a_mtxTransform.GetTranslation();
+
+	//Also false when a value is not a number
+	return	cMath::Abs(vPos.x) < fMaxPos && cMath::Abs(vPos.y) < fMaxPos && cMath::Abs(vPos.z) < fMaxPos;
+}
+
+//------------------------------------------------------------------------
+
+//////////////////////////////////////////////////////////////////////////
 // CHARACTER BODY
 //////////////////////////////////////////////////////////////////////////
 
@@ -429,7 +448,7 @@ void cEngineSubMeshEntity_SaveData::ToSubMeshEntity(cSubMeshEntity *apSubMeshEnt
 	apSubMeshEntity->SetActive(mbActive);
 	apSubMeshEntity->SetVisible(mbVisible);
 	apSubMeshEntity->SetIlluminationAmount(mfIlluminationAmount);
-	apSubMeshEntity->SetMatrix(m_mtxTransform);
+	if(TransformIsValid(m_mtxTransform)) apSubMeshEntity->SetMatrix(m_mtxTransform);
 }
 
 //------------------------------------------------------------------------
@@ -479,7 +498,7 @@ void cEngineMeshEntity_SaveData::ToMeshEntity(cMeshEntity *apMeshEntity)
 	apMeshEntity->SetActive(mbActive);
 	apMeshEntity->SetVisible(mbVisible);
 	apMeshEntity->SetIlluminationAmount(mfIlluminationAmount);
-	apMeshEntity->SetMatrix(m_mtxTransform);
+	if(TransformIsValid(m_mtxTransform)) apMeshEntity->SetMatrix(m_mtxTransform);
 	
 	//If not equal, something is wrong so skip!
 	if(mvAnimations.Size() == apMeshEntity->GetAnimationStateNum())
@@ -544,6 +563,13 @@ void cEngineBody_SaveData::ToBody(iPhysicsBody *apBody)
 	apBody->SetActive(mbActive);
 	apBody->SetMass(mfMass);
 	apBody->SetCollideCharacter(mbCollideCharacter);
+
+	if(TransformIsValid(m_mtxTransform)==false)
+	{
+		Warning("Body '%s' was saved at an invalid position and is put back at its start\n", apBody->GetName().c_str());
+		return;
+	}
+
 	apBody->SetAngularVelocity(mvAngularVelocity);
 	apBody->SetLinearVelocity(mvLinearVelocity);
 	apBody->SetMatrix(m_mtxTransform);

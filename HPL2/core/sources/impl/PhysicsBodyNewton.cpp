@@ -31,6 +31,9 @@ namespace hpl {
 
 	bool cPhysicsBodyNewton::mbUseCallback = true;
 
+	//Objects are never this fast in the game, only when the solver fails
+	static const float kfMaxValidSpeed = 40.0f;
+
 	//////////////////////////////////////////////////////////////////////////
 	// CONSTRUCTORS
 	//////////////////////////////////////////////////////////////////////////
@@ -69,6 +72,8 @@ namespace hpl {
 		mfAutoDisableLinearThreshold = 0.01f;
 		mfAutoDisableAngularThreshold = 0.01f;
 		mlAutoDisableNumSteps = 10;
+
+		mbInvalidMove = false;
 
 		//Clear the force accumulators
 		mvTotalForce = cVector3f(0,0,0);
@@ -335,7 +340,9 @@ namespace hpl {
 	}
 	void cPhysicsBodyNewton::AddImpulseAtPosition(const cVector3f &avImpulse, const cVector3f &avPos)
 	{
-		NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, avPos.v, mpWorld->GetMaxTimeStep());
+		//The velocity is added during the next step that Newton takes
+		float fStep = mpWorld->GetMaxTimeStep() / (float)NewtonGetNumberOfSubsteps(mpNewtonWorld);
+		NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, avPos.v, fStep);
 	}
 	
 	//-----------------------------------------------------------------------
@@ -446,6 +453,19 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	bool cPhysicsBodyNewton::UndoInvalidMove()
+	{
+		if(mbInvalidMove==false) return false;
+		mbInvalidMove = false;
+
+		NewtonBodySetMatrix(mpNewtonBody, &GetLocalMatrix().GetTranspose().m[0][0]);
+		SetLinearVelocity(0);
+		SetAngularVelocity(0);
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
 
 	//////////////////////////////////////////////////////////////////////////
 	// STATIC NEWTON CALLBACKS
@@ -458,6 +478,25 @@ namespace hpl {
 	{
 		cPhysicsBodyNewton* pRigidBody = (cPhysicsBodyNewton*) NewtonBodyGetUserData(apBody);
 		if(pRigidBody == NULL) return;
+
+		////////////////////////////
+		//Bodies that are pressed into each other can get extreme speeds or an invalid position,
+		//keep the last position then, see UndoInvalidMove
+		if(pRigidBody->mbInvalidMove) return;
+		if(pRigidBody->mfMass > 0)
+		{
+			cMatrixf mtxNew;
+			mtxNew.FromTranspose(apMatrix);
+			float fSum = pRigidBody->GetLinearVelocity().Length() + pRigidBody->GetAngularVelocity().Length()*0;
+			for(int i=0; i<16; ++i) fSum += mtxNew.v[i]*0;
+
+			//Also false when a value is not a number
+			if((fSum < kfMaxValidSpeed)==false)
+			{
+				pRigidBody->mbInvalidMove = true;
+				return;
+			}
+		}
 
 		pRigidBody->m_mtxLocalTransform.FromTranspose(apMatrix);
 

@@ -114,8 +114,12 @@ namespace hpl {
 		dLong* mpTempAttributeA;
 		dLong* mpTempAttributeB;
 
+		void UndoInvalidMoves();
+
 		cVector3f mvWorldSizeMin;
 		cVector3f mvWorldSizeMax;
+
+		int mlInvalidMoveNum;
 		cVector3f mvGravity;
 		float mfMaxTimeStep;
 

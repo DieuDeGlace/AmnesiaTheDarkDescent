@@ -3,6 +3,7 @@
 
 AddTestTarget(PhysicsBreakTest Physics/PhysicsBreakTest.cpp)
 AddTestTarget(PhysicsMovingShelfTest Physics/PhysicsMovingShelfTest.cpp)
+AddTestTarget(PhysicsDrawerTest Physics/PhysicsDrawerTest.cpp)
 
 if(HPL2_VULKAN)
     AddTestTarget(VulkanDeviceTest Vulkan/VulkanDeviceTest.cpp)

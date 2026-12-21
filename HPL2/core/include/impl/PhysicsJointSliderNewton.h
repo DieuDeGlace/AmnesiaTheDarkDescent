@@ -45,9 +45,12 @@ namespace hpl {
 		float GetAngle();
 
 	private:
-		static unsigned LimitCallback(const NewtonJoint* pSlider, NewtonHingeSliderUpdateDesc* pDesc);
+		cMatrixf m_mtxLocalPinPivot0;
+		cMatrixf m_mtxLocalPinPivot1;
 
 		float mfPreviousDist;
+
+		void SubmitConstraints (dFloat afTimestep, int alThreadIndex);
 	};
 };
 #endif // HPL_PHYSICS_JOINT_SLIDER_NEWTON_H
